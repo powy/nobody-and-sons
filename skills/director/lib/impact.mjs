@@ -18,7 +18,8 @@ const open = (task, merged) => task.state === "done" && !merged.has(task.id);
 /**
  * FLW-R11, FLW-D21: the tasks that get an impact once a correction of `corrected` ended done with `to` pushed (`from`:
  * its tip before): every done, unmerged task whose chain of recorded bases reaches its branch, each with
- * `impact` {state "due", corrections: [{task, file, from, to}], at}; an impact already due gets the entry added.
+ * `impact` {state "due", corrections: [{task, file, from, to}], at}; an impact already due gets the entry added, in the place
+ * of an earlier one of the same correction (ROL-R7: a re-check done again), and a task whose session already read it gets none.
  * Returns the tasks changed (none when nothing is built on it).
  */
 export const impactsDue = (tasks, { task: correctedId, file, from, to, now }, merged) => {
@@ -34,11 +35,13 @@ export const impactsDue = (tasks, { task: correctedId, file, from, to, now }, me
     }
     return false;
   };
+  const isSame = (other) => other.task === correctedId && other.file === file;
+  const wasRead = (task) => (task.impacts ?? []).some((impact) => impact.corrections.some(isSame));
   return Object.values(tasks)
-    .filter((task) => task.id !== correctedId && open(task, merged) && builtOn(task))
+    .filter((task) => task.id !== correctedId && open(task, merged) && builtOn(task) && !wasRead(task))
     .map((task) =>
       task.impact?.state === "due"
-        ? { ...task, impact: { ...task.impact, corrections: [...task.impact.corrections, entry] } }
+        ? { ...task, impact: { ...task.impact, corrections: [...task.impact.corrections.filter((other) => !isSame(other)), entry] } }
         : { ...task, impact: { state: "due", corrections: [entry], at: now.toISOString() } },
     );
 };

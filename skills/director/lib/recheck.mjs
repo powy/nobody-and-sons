@@ -41,7 +41,7 @@ export const nextRecheck = (view) => {
 const SHORT = 12;
 const atTip = ({ base, baseTip }) => `(${base} at ${baseTip.slice(0, SHORT)})`;
 /** ROL-R7: what the record and the review copy say of a re-check that passed. */
-export const recheckedText = (moved) => `${RECHECKED} ${atTip(moved)}`;
+const recheckedText = (moved) => `${RECHECKED} ${atTip(moved)}`;
 
 /** ROL-R7: the checks record's note of a re-check that passed; `note`: the check's own, when it has one (a flaky pass, CHK-D7). */
 export const recheckedNote = (moved, note) => (note === undefined ? `full check: passed, ${recheckedText(moved)}` : `full check: ${recheckedText(moved)}: ${note.replace(/^full check: /, "")}`);

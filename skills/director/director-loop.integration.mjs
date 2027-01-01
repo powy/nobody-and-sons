@@ -5914,3 +5914,113 @@ test("ROL-R7, CHK-R3: without a full check command nothing is checked again, and
   step(home);
   assert.equal(taskState(home, "a").state, "done");
 });
+
+/** What a re-check left undone: the task's file as it was (`text`), and its local branch. */
+const forgetRecheck = (home, text, own) => {
+  writeFileSync(join(folder(home), "tasks", "a.json"), text);
+  git(shop(home), "update-ref", "refs/heads/feat/a", own);
+};
+
+test("ROL-R7, ROL-D26: a re-check pushed by a loop that died before it recorded it: the next one takes the commit pushed, checks it and makes the task done", () => {
+  const home = blockedByCheck("recheck-lost");
+  const own = localTip(home, "feat/a");
+  const before = readFileSync(join(folder(home), "tasks", "a.json"), "utf8");
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  const pushed = mailboxTip(home, "feat/a");
+  forgetRecheck(home, before, own);
+  step(home);
+  assert.deepEqual([taskState(home, "a").state, taskState(home, "a").tip, mailboxTip(home, "feat/a"), localTip(home, "feat/a")], ["done", pushed, pushed, pushed]);
+  assert.equal(fullChecksRan(home).at(-1), `full ${pushed}`);
+});
+
+test("ROL-R7, ROL-D26: a push that landed but was recorded as failed: the next move of the base is merged into what the mailbox has", () => {
+  const home = blockedByCheck("recheck-landed");
+  const own = localTip(home, "feat/a");
+  const before = taskState(home, "a");
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  const pushed = mailboxTip(home, "feat/a");
+  const [attempt] = before.attempts;
+  forgetRecheck(home, JSON.stringify({ ...before, attempts: [{ ...attempt, checked: { ...attempt.checked, baseTip: mailboxTip(home, "main") } }] }), own);
+  step(home);
+  assert.equal(taskState(home, "a").state, "blocked", "the tip it was recorded with");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+  assert.ok(isAncestor(home, pushed, "feat/a") && isAncestor(home, "main", "feat/a"));
+});
+
+test("ROL-R7, ROL-D26: a commit someone else pushed on the blocked branch is never delivered by a re-check", () => {
+  const home = blockedByCheck("recheck-foreign");
+  git(shop(home), "push", "-q", "origin", "feat/a");
+  pushByHand(home, "feat/a", "foreign.txt", "not reviewed\n");
+  const foreign = mailboxTip(home, "feat/a");
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.deepEqual([taskState(home, "a").state, mailboxTip(home, "feat/a")], ["blocked", foreign]);
+});
+
+test("ROL-R7, DSK-Q7: a re-check's end that can't be written is kept and written later, with no second check; the local branch moves only then", { skip: process.getuid?.() === 0 && "root writes anywhere" }, async () => {
+  const home = blockedByCheck("recheck-unwritten", { fullCheckCommand: `${NEEDS_FIX} && chmod 555 "$HOME/director/shop/tasks"` });
+  const own = localTip(home, "feat/a");
+  const tasks = join(folder(home), "tasks");
+  moveMain(home, "fixed.txt", "fixed\n");
+  const { output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "1000" });
+  const waitOutput = async (condition, what) => {
+    for (let index = 0; index < 150 && !condition(); index += 1) await delay(100);
+    assert.ok(condition(), `${what}: ${output.stdout}${output.stderr}`);
+  };
+  try {
+    await waitOutput(() => output.stdout.split("its task file could not be written").length > 2, "said at two steps");
+    assert.deepEqual([taskState(home, "a").state, localTip(home, "feat/a")], ["blocked", own]);
+    chmodSync(tasks, 0o755);
+    await waitOutput(() => taskState(home, "a").state === "done" && localTip(home, "feat/a") !== own, "written once it can be");
+  } finally {
+    chmodSync(tasks, 0o755);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    await within(exit, 20_000, "the loop's end");
+  }
+  assert.equal(fullChecksRan(home).length, 2);
+});
+
+test("ROL-R7, ROL-D26: a re-check's push doesn't run the project's pre-push hook, which would test the checkout's files", () => {
+  const home = blockedByCheck("recheck-hook");
+  writeFileSync(join(shop(home), ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+});
+
+test("ROL-R7, ROL-D26: a push that fails without a refusal leaves the task blocked by its check; not tried again before the base moves", () => {
+  const home = blockedByCheck("recheck-unpushed");
+  git(shop(home), "config", "remote.origin.pushurl", join(home, "nowhere.git"));
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.deepEqual([taskState(home, "a").state, taskState(home, "a").attempts.at(-1).failedOn], ["blocked", "check"]);
+  assert.match(taskState(home, "a").question, /the push to the mailbox failed/);
+  git(shop(home), "config", "--unset", "remote.origin.pushurl");
+  step(home);
+  assert.equal(fullChecksRan(home).length, 2);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+});
+
+test("ROL-R7, CHK-D8: a blocked correction's branch merged during its re-check gets no push, and no other check", () => {
+  const merge = 'git clone -q "$HOME/mailbox.git" "$HOME/merger" && cd "$HOME/merger" && git merge -q --no-ff -m "Merge a" origin/feat/a && git push -q origin main';
+  const fullCheckCommand = `${FULL_RECORD}; grep -q corrected work-a.txt || exit 0; [ -e fixed.txt ] || exit 1; ${merge}`;
+  const home = makeHome("recheck-merged", { roadmap: "- a: First\n", modes: ["done", "correct"], settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand } });
+  buildAll(home, ["a"]);
+  const delivered = taskState(home, "a").tip;
+  writeCorrection(home, "20261228T090000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  const before = taskState(home, "a");
+  moveMain(home, "fixed.txt", "fixed\n");
+  assert.match(step(home).stdout, /a: feat\/a was merged meanwhile: nothing pushed/);
+  assert.deepEqual([mailboxTip(home, "feat/a"), taskState(home, "a")], [delivered, before]);
+  const checks = fullChecksRan(home).length;
+  step(home);
+  assert.equal(fullChecksRan(home).length, checks);
+});

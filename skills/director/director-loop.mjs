@@ -108,16 +108,29 @@ const isBaseMerge = (checkout, branch, { subject, tree, parents }) => {
   return merged.status === 0 && merged.out === tree;
 };
 
+/** One commit read: { commit, tree, parents, subject }, or { problem } when git can't. */
+const readCommit = (checkout, ref) => {
+  const shown = git(checkout, "show", "-s", "--format=%H%n%T%n%P%n%s", ref);
+  if (shown.status !== 0) return { problem: shown.err };
+  const [commit, tree, parents, subject] = shown.out.split("\n");
+  return { commit, tree, parents: parents.split(" ").filter(Boolean), subject: subject ?? "" };
+};
+
 /**
  * ROL-R2: the last commit the session left, from `ref` down, the loop's merges on top skipped (made before a retry,
  * FLW-R3): { commit, subject }, or { problem } when git can't read it.
  */
 const lastSessionCommit = (checkout, branch, ref) => {
-  const shown = git(checkout, "show", "-s", "--format=%H%n%T%n%P%n%s", ref);
-  if (shown.status !== 0) return { problem: shown.err };
-  const [commit, tree, parents, subject] = shown.out.split("\n");
-  const read = { commit, tree, parents: parents.split(" ").filter(Boolean), subject: subject ?? "" };
+  const read = readCommit(checkout, ref);
+  if (read.problem !== undefined) return read;
   return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
+};
+
+/** ROL-R7: whether `tip` is `from` with nothing on top but the loop's merges of a base. */
+const onlyBaseMerges = (checkout, branch, from, tip) => {
+  if (tip === from) return true;
+  const read = readCommit(checkout, tip);
+  return read.problem === undefined && isBaseMerge(checkout, branch, read) && onlyBaseMerges(checkout, branch, from, read.parents[0]);
 };
 
 /** ROL-R2: why the last commit of the task's branch isn't its report (lastCommitProblem), or null. */
@@ -1752,6 +1765,9 @@ const fullChecksMissing = (paths, { fullCheckCommand }, merged) => {
 /** FLW-D12: the tips whose arrival in main says a task is merged: its work tip, its tip. */
 const tipsOf = (task) => [workTipOf(task), task.tip].filter((tip) => tip !== undefined);
 
+/** FLW-D12: whether main, as last fetched, holds the task's pushed work. */
+const isInMain = (checkout) => (task) => tipsOf(task).some((tip) => contains(checkout, tip, "origin/main"));
+
 /** CHK-D8: whether the mailbox moved since the refreshes: a merged branch to retire, or a branch that no longer holds its base. */
 const refreshesDue = (checkout, { tasks, tips }, merged) =>
   [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
@@ -1810,7 +1826,7 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
   const checked = stack.slice(0, stack.indexOf(task.id) + 1).map((id) => read.tasks[id]);
   const run = runFullCheck(paths, task, settings, checkout, tip, { checkout, tips: checked.flatMap(tipsOf) });
   if (run.merged) {
-    const gone = checked.filter((one) => tipsOf(one).some((ownTip) => contains(checkout, ownTip, "origin/main")));
+    const gone = checked.filter(isInMain(checkout));
     console.log(`${task.id}: its full check is ended: ${listed(gone.map((one) => one.branch))} was merged meanwhile`);
     return true;
   }
@@ -1900,38 +1916,62 @@ const mergeInMemory = (checkout, branch, { tip, base, baseTip }) => {
   return commit.status === 0 ? { tip: commit.out } : { problem: `can't merge ${base} into ${branch}: ${commit.err.split("\n")[0] || "timed out"}` };
 };
 
-/** ROL-R7: whether main holds the task's pushed work: nothing more is pushed to its branch. */
-const isInMain = (checkout) => (task) => tipsOf(task).some((tip) => contains(checkout, tip, "origin/main"));
+/**
+ * ROL-R7, ROL-D26: the commit to check again: the base merged into the one last checked, or into the mailbox's when an earlier
+ * re-check pushed it and its end was lost (the loop killed, the connection cut): { tip }, or mergeInMemory's { problem }.
+ */
+const recheckTip = (checkout, task, { base, baseTip, pushed }) => {
+  const { tip: checkedTip } = task.attempts.at(-1).checked;
+  const wasPushed = pushed !== undefined && onlyBaseMerges(checkout, task.branch, checkedTip, pushed);
+  const tip = wasPushed ? pushed : checkedTip;
+  return contains(checkout, baseTip, tip) ? { tip } : mergeInMemory(checkout, task.branch, { tip, base, baseTip });
+};
 
 /**
- * ROL-R7: the base merged into the commit last checked, the full check, the push: the re-check's end as recheckEnded takes it,
- * with `pushed`, the task's new fields, when done; null when the branch was merged meanwhile. The local branch stays as it is.
+ * ROL-R7: the full check of recheckTip's commit, then its push: the re-check's end as recheckEnded takes it, with `pushed`, the
+ * task's new fields, when done; null when the branch was merged meanwhile. `pushed`: the branch's tip in the mailbox, if any. The
+ * local branch stays as it is.
  */
-const recheck = (paths, task, settings, { base, baseTip }) => {
+const recheck = (paths, task, settings, { base, baseTip, pushed }) => {
   const { checkout } = paths;
-  const { checked } = task.attempts.at(-1);
-  const merge = mergeInMemory(checkout, task.branch, { tip: checked.tip, base, baseTip });
+  const merge = recheckTip(checkout, task, { base, baseTip, pushed });
   if (merge.problem !== undefined) return { result: "failed", reason: merge.problem };
   const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, merge.tip);
   if (failure !== null) return failure;
   if (mergedMeanwhile(checkout, task)) return null;
-  // REV-R3: the commit checked is the one pushed.
-  const push = git(checkout, "push", "-q", "origin", `${merge.tip}:refs/heads/${task.branch}`);
+  // REV-R3: the commit checked is the one pushed. No pre-push hook: it would run on the checkout's files, which are another commit's.
+  const push = git(checkout, "push", "-q", "--no-verify", "origin", `${merge.tip}:refs/heads/${task.branch}`);
   if (push.status !== 0) return pushFailure(task, push);
-  const { generalReview } = checked;
+  const { generalReview } = task.attempts.at(-1).checked;
   const records = recordPush(paths, { ...task, base, generalReview }, settings, checkout, merge.tip, "full", { ...recordExtras, note: recheckedNote({ base, baseTip }, recordExtras?.note) });
   return { result: "done", pushed: { ...records, workTip: merge.tip, generalReview } };
 };
 
-/** ROL-R7: a re-check that passed, written: the task, its correction's record and the impacts it makes due (FLW-R11), then the local branch, which follows. */
-const settleRechecked = (paths, task, ended) => {
+// DSK-Q7: a re-check's end that couldn't be written (a full disk), { task, ended }: kept in this process, written before the next
+// step starts anything. After a restart the re-check is done again, from what it pushed (recheckTip).
+let unsavedRecheck = null;
+
+/**
+ * ROL-R7: a re-check's end written: the impacts a correction makes due (FLW-R11), first, so that none is lost if the loop dies here;
+ * the task; then, delivered, its local branch, which follows once the task says so (nextRecheck compares it). Whether the task was written.
+ */
+const saveRecheck = (paths, { task, ended }) => {
+  const isDone = ended.state === "done";
   const { correction, reason } = ended.attempts.at(-1);
-  const settled = correction ? correctionRechecked(ended, { file: correction, now: new Date(), summary: reason, tip: ended.tip }) : ended;
-  writeTask(paths.tasks, settled);
-  if (correction) makeImpactsDue(paths, settled, correction, task.tip);
-  // ROL-R8: delivered, it is checked out nowhere.
-  leaveDeliveredBranch(paths, false);
-  moveLocalBranch(paths.checkout, task.branch, settled.tip);
+  if (isDone && correction) makeImpactsDue(paths, ended, correction, task.tip);
+  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) {
+    unsavedRecheck = { task, ended };
+    return false;
+  }
+  unsavedRecheck = null;
+  if (isDone) {
+    // ROL-R8: delivered, it is checked out nowhere.
+    leaveDeliveredBranch(paths, false);
+    moveLocalBranch(paths.checkout, task.branch, ended.tip);
+  }
+  tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${task.id} ${ended.state}: ${reason}`.slice(0, 200)));
+  console.log(`${task.id}: ${reason}; task ${ended.state}`);
+  return true;
 };
 
 /**
@@ -1961,17 +2001,16 @@ const recheckStep = (paths, settings, dryRun) => {
   }
   console.log(`${task.id}: ${next.base} moved to ${next.baseTip.slice(0, 12)} since the check of ${task.branch} failed: checked again, without a session`);
   const startedAt = new Date();
-  const outcome = recheck(paths, task, settings, next);
+  const outcome = recheck(paths, task, settings, { ...next, pushed: tips.get(task.branch) });
   if (outcome === null) {
     console.log(`${task.id}: ${task.branch} was merged meanwhile: nothing pushed`);
     return true;
   }
-  const ended = { ...recheckEnded(task, { ...next, ...outcome, startedAt, now: new Date() }), ...(outcome.pushed ?? {}) };
-  if (ended.state === "done") settleRechecked(paths, task, ended);
-  else writeTask(paths.tasks, ended);
-  const { reason } = ended.attempts.at(-1);
-  commitFolder(paths.folder, `director: ${task.id} ${ended.state}: ${reason}`.slice(0, 200));
-  console.log(`${task.id}: ${reason}; task ${ended.state}`);
+  const now = new Date();
+  const ended = { ...recheckEnded(task, { ...next, ...outcome, startedAt, now }), ...(outcome.pushed ?? {}) };
+  const { correction, reason } = ended.attempts.at(-1);
+  const isCorrected = ended.state === "done" && correction !== undefined;
+  saveRecheck(paths, { task, ended: isCorrected ? correctionRechecked(ended, { file: correction, now, summary: reason, tip: ended.tip }) : ended });
   return true;
 };
 
@@ -2813,6 +2852,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
   const settings = parsedSettings.ok ? withAllowedBuilders(paths, parsedSettings.settings, dryRun) : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
+  // DSK-Q7: before the tasks are read; while it can't be written, nothing starts on what the file still says.
+  if (unsavedRecheck !== null && !saveRecheck(paths, unsavedRecheck) && !stopRequested) return { state: "idle", settings };
   const tasks = readTasks(paths.tasks);
   const items = roadmap.ok ? roadmap.items : [];
   // ROL-R16: with wrong settings nothing starts, a correction included: nothing is interrupted for it.
