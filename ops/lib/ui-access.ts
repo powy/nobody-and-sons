@@ -1,13 +1,22 @@
 // RMT-R4, RMT-R11, RMT-R12: who a request comes from and what it may get: the local address, whose own rules then apply
 // (UI-R2, UI-R11), or the name of ui.remote, where a paired device reads the pages. Pure but for the list of static
 // files, read once (RMT-D18); ops/lib/ui-server.mjs applies what these functions return.
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
+import { isIPv4 } from "node:net";
+import { DEVICE_COOKIE } from "./ui-pairing.ts";
 import type { Device, Remote } from "./ui-pairing.ts";
+import { staticFileAt } from "./ui-static.ts";
 import type { StaticFile } from "./ui-static.ts";
+import { cookieValue, hostAllowed, isPagePath } from "./ui.mjs";
 
 /** RMT-R12: by login, when its latest unknown device cookies came, and until when it is locked (milliseconds). */
 export type LoginLocks = ReadonlyMap<string, { unknownAt: number[]; lockedUntil: number }>;
 
+/**
+ * What a request gets. "local": the local address's own rules; "misdirected": 421; "refuse": the bare 403, counted
+ * against the login (countUnknownDevice) when it says whose unknown device it was; "already-paired": the way home.
+ */
 export type Access =
   | { kind: "local" }
   | { kind: "misdirected" }
@@ -32,18 +41,55 @@ export type RequestFacts = {
   now: number;
 };
 
-export const classifyRequest = (_facts: RequestFacts): Access => {
-  throw new Error("not built");
+const UNKNOWN_DEVICES = 10;
+const UNKNOWN_WINDOW_MS = 60_000;
+const LOCK_MS = 10 * 60_000;
+
+/** RMT-R12: whether a login's requests without a paired device's cookie are refused now. */
+export const isLocked = (locks: LoginLocks, login: string, now: number): boolean => now < (locks.get(login)?.lockedUntil ?? 0);
+
+/** RMT-R12: the locks after one more unknown device cookie under a login that isn't locked: the tenth within a minute locks it. */
+export const countUnknownDevice = (locks: LoginLocks, login: string, now: number): LoginLocks => {
+  const unknownAt = [...(locks.get(login)?.unknownAt ?? []).filter((at) => now - at < UNKNOWN_WINDOW_MS), now];
+  return new Map([...locks, [login, unknownAt.length >= UNKNOWN_DEVICES ? { unknownAt: [], lockedUntil: now + LOCK_MS } : { unknownAt, lockedUntil: 0 }]]);
 };
 
-export const countUnknownDevice = (_locks: LoginLocks, _login: string, _now: number): LoginLocks => {
-  throw new Error("not built");
+/** RMT-R4: the device whose cookie this is, among those this very login paired. */
+const pairedDevice = (devices: Device[], login: string, secret: string): Device | undefined => {
+  const hash = createHash("sha256").update(secret).digest();
+  return devices.find((device) => device.login === login && timingSafeEqual(Buffer.from(device.secretHash, "hex"), hash));
 };
 
-export const isLocked = (_locks: LoginLocks, _login: string, _now: number): boolean => {
-  throw new Error("not built");
+const isLoopback = (address: string | undefined): boolean => address !== undefined && isIPv4(address) && address.startsWith("127.");
+
+const REFUSED: Access = { kind: "refuse" };
+
+/** RMT-R4: the spec's table of requests. */
+export const classifyRequest = ({ remote, port, headers, method, path, peer, devices, locks, now }: RequestFacts): Access => {
+  if (hostAllowed(headers.host, port)) return { kind: "local" };
+  if (!remote || headers.host !== remote.name) return { kind: "misdirected" };
+  const login = headers["tailscale-user-login"];
+  if (!isLoopback(peer) || typeof login !== "string" || !remote.logins.includes(login)) return REFUSED;
+  const secret = cookieValue(headers.cookie, DEVICE_COOKIE);
+  const device = devices && secret !== undefined ? pairedDevice(devices, login, secret) : undefined;
+  if (!device && isLocked(locks, login, now)) return REFUSED;
+  if (path === "/pair") {
+    if (method === "GET") return device ? { kind: "already-paired", device } : { kind: "pair-page" };
+    // RMT-D5: both headers are required: another machine of the tailnet is the same site, never the same origin.
+    const fromPairPage = headers["sec-fetch-site"] === "same-origin" && headers.origin === `https://${remote.name}`;
+    return method === "POST" && fromPairPage ? { kind: "pair" } : REFUSED;
+  }
+  const file = method === "GET" && path !== null ? staticFileAt(path) : null;
+  if (file) return { kind: "static", file };
+  if (device) return method === "GET" && path !== null && isPagePath(path) ? { kind: "page", device } : REFUSED;
+  // RMT-D22: while the store can't be read, nothing says that a device is unknown.
+  return devices && secret !== undefined ? { kind: "refuse", unknownDeviceOf: login } : REFUSED;
 };
 
-export const hostForLog = (_host: string | undefined): string => {
-  throw new Error("not built");
-};
+const LOGGED_HOST_LENGTH = 100;
+
+/** RMT-R4: a request's Host for the log: cut, quoted, in printable ASCII only. */
+export const hostForLog = (host: string | undefined): string =>
+  host === undefined
+    ? "none"
+    : JSON.stringify(host.slice(0, LOGGED_HOST_LENGTH)).replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);

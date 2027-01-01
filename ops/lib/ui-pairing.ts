@@ -116,16 +116,22 @@ export const withDevice = (store: PairingStore, { name, rights }: WaitingCode, {
   devices: [...store.devices, { id, name, login, rights, secretHash, created: now.toISOString(), lastSeen: now.toISOString() }],
 });
 
-export const isSeenDue = (_device: Device, _now: Date): boolean => {
-  throw new Error("not built");
+const SEEN_EVERY_MS = 60_000;
+
+/** RMT-R6: whether a device's last-seen time is to be written again: a minute after the last, or when it is ahead of the clock. */
+export const isSeenDue = ({ lastSeen }: Device, now: Date): boolean => {
+  const age = now.getTime() - Date.parse(lastSeen);
+  return age < 0 || age >= SEEN_EVERY_MS;
 };
 
-export const withLastSeen = (_store: PairingStore, _id: string, _now: Date): PairingStore => {
-  throw new Error("not built");
-};
+/** RMT-R6: the store with this device seen now; unchanged when the device is no longer there. */
+export const withLastSeen = (store: PairingStore, id: string, now: Date): PairingStore => ({
+  ...store,
+  devices: store.devices.map((device) => (device.id === id ? { ...device, lastSeen: now.toISOString() } : device)),
+});
 
 /** RMT-D6: the device's cookie, on the remote name only. */
-const DEVICE_COOKIE = "__Host-nbs-device";
+export const DEVICE_COOKIE = "__Host-nbs-device";
 const DEVICE_COOKIE_SECONDS = 90 * 24 * 60 * 60;
 /** The cookie that gives a device its secret. */
 export const deviceCookie = (secret: string): string => `${DEVICE_COOKIE}=${secret}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DEVICE_COOKIE_SECONDS}`;

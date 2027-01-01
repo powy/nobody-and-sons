@@ -51,6 +51,9 @@ export const requestPath = (url) => {
   }
 };
 
+/** Whether a path is one of the pages that only show something: the home page, a run, a report (UI-R10, PRV-R7). */
+export const isPagePath = (path) => path === "/" || path.startsWith("/runs/") || path.startsWith("/reports/");
+
 /** UI-R3: whether a base image exists, from observeBaseImage: true, false, or null when the pool can't be read. */
 export const baseImageExists = (pool) => (pool.noBaseImage === null ? null : !pool.noBaseImage);
 
@@ -69,7 +72,8 @@ const sameSecret = (given, secret) => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-const cookieValue = (header, name) =>
+/** The value of a cookie in a Cookie header, or undefined when it isn't there. */
+export const cookieValue = (header, name) =>
   (header ?? "")
     .split(";")
     .map((part) => part.trim())
