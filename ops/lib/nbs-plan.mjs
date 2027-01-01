@@ -59,7 +59,9 @@ export const parseCommandLine = (args) => {
   const takesAction = Boolean(spec.actions) && (!spec.actionOptional || spec.actions.includes(afterCommand[0]));
   const [action, ...rest] = takesAction ? afterCommand : [undefined, ...afterCommand];
   if (takesAction && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
-  const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
+  // RMT-R6: nbs ui unpair's name.
+  const takesTarget = Boolean(spec.target) && (!spec.targetAction || spec.targetAction === action);
+  const [target, ...afterTarget] = takesTarget ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
   // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
   const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchAction || spec.branchAction === action);
@@ -81,7 +83,7 @@ export const parseCommandLine = (args) => {
   if (optionRefusal) return refuse(optionRefusal);
   // A command without anyTarget has it undefined, like its action: both checks are needed.
   const anyTarget = Boolean(spec.anyTarget) && spec.anyTarget === action;
-  if (spec.target && !target && !onlyNew && !anyTarget) return refuse(`nbs ${named} expects ${spec.target}`);
+  if (takesTarget && !target && !onlyNew && !anyTarget) return refuse(`nbs ${named} expects ${spec.target}`);
   const argumentRefusal = firstRefusal("arguments", context);
   if (argumentRefusal) return refuse(argumentRefusal);
   if (extra.length) return refuse(`unexpected argument: ${extra[0]}`);

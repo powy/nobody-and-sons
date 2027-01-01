@@ -29,6 +29,8 @@ export type CommandSpec = {
   /** the command also runs without an action; a word that is none is then an unexpected argument */
   actionOptional?: boolean;
   target?: string;
+  /** the only action that takes the target; absent, every one does */
+  targetAction?: string;
   branch?: string;
   /** the only action that takes the branch; absent, every one does */
   branchAction?: string;

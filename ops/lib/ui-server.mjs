@@ -57,8 +57,9 @@ import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
 import { classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
-import { DEVICE_COOKIE, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
-import { pairDevice, readStore, recordSeen } from "./ui-pairing-io.ts";
+import { withoutUnseen } from "./ui-devices.ts";
+import { DEVICE_COOKIE, DEVICE_DAYS, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
+import { pairDevice, readStore, recordSeen, removeUnseen } from "./ui-pairing-io.ts";
 
 // UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
 // git is told this one folder is trusted; nothing is written.
@@ -449,15 +450,20 @@ const showStatic = (path, response) => {
 // body left unread is never waited for.
 const refuseRemote = (response) => send(response, 403, "", { Connection: "close" });
 
+/** LAY-R6: a change of the store of devices, or why not while the user's state has no folder of its own. */
+const changeDevices = async (server, change) => {
+  const refusal = userStateRefusal(server.config);
+  return refusal ? { ok: false, why: refusal } : change();
+};
+
 // RMT-R5: a code typed on the pair page: the right one gives the device its cookie. The reason of a refusal is for the
 // log only, and never holds what was typed.
 const pairRequest = async (server, request, response) => {
   const body = await readBody(request);
   const code = parseForm(body ?? "")?.code ?? "";
-  const refusal = userStateRefusal(server.config);
   const paired = body === null
     ? { ok: false, why: "the form is too long, or was cut off" }
-    : refusal ? { ok: false, why: refusal } : await pairDevice(server.devices, { code, login: request.headers["tailscale-user-login"] }, () => new Date());
+    : await changeDevices(server, () => pairDevice(server.devices, { code, login: request.headers["tailscale-user-login"] }, () => new Date()));
   if (paired.ok) return send(response, 303, "", { Location: "/", "Set-Cookie": deviceCookie(paired.secret) });
   server.complain(`nbs ui: a device was not paired: ${paired.why}`);
   return refuseRemote(response);
@@ -474,13 +480,27 @@ const complainOnceAMinute = (server, what, line) => {
   server.complain(line);
 };
 
-/** RMT-R4: what this request may get, with the devices read from their store at each request of the remote name. */
+/**
+ * RMT-R4: what this request may get, with the devices read from their store at each request of the remote name.
+ * RMT-R6: the ones not seen for 90 days are no devices any more, for any path; `forgotten` are those still in the store.
+ */
 const accessOf = (server, path, request) => {
   const remote = server.config.ui?.remote;
   const stored = isRemoteHost(request.headers.host, remote) ? readStore(server.devices) : null;
   if (stored && !stored.ok) complainOnceAMinute(server, "store", `nbs ui: no device can be recognized: ${stored.why}`);
-  const devices = stored === null ? [] : stored.ok ? stored.store.devices : null;
-  return classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: performance.now() });
+  const inStore = stored?.ok ? stored.store.devices : [];
+  const paired = stored?.ok ? withoutUnseen(stored.store, new Date()).devices : [];
+  const devices = stored && !stored.ok ? null : paired;
+  const access = classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: performance.now() });
+  return { access, forgotten: inStore.filter((device) => !paired.includes(device)) };
+};
+
+/** RMT-R6: removes from the store the devices it still holds after 90 days unseen; when it can't, the next request tries again. */
+const removeForgotten = async (server, forgotten) => {
+  const removed = await changeDevices(server, () => removeUnseen(server.devices, () => new Date()));
+  const names = forgotten.map(({ name }) => JSON.stringify(name)).join(", ");
+  if (removed.ok) server.complain(`nbs ui: removed ${names}: not seen for ${DEVICE_DAYS} days`);
+  else complainOnceAMinute(server, "forgotten", `nbs ui: ${names}, not seen for ${DEVICE_DAYS} days, was not removed (it is refused all the same): ${removed.why}`);
 };
 
 /** RMT-R12: one more unknown device cookie under this login. Timed by performance.now(): a lock must not follow the host's clock. */
@@ -494,8 +514,7 @@ const noteUnknownDevice = (server, login) => {
 const renewDevice = async (server, device, request, response) => {
   const now = new Date();
   if (!isSeenDue(device, now)) return;
-  const refusal = userStateRefusal(server.config);
-  const seen = refusal ? { ok: false, why: refusal } : await recordSeen(server.devices, device.id, now);
+  const seen = await changeDevices(server, () => recordSeen(server.devices, device.id, now));
   if (seen.ok) response.setHeader("Set-Cookie", deviceCookie(cookieValue(request.headers.cookie, DEVICE_COOKIE)));
   else complainOnceAMinute(server, "seen", `nbs ui: a device's last-seen time was not written: ${seen.why}`);
 };
@@ -523,10 +542,11 @@ const showPage = (server, path, formToken, response) => {
 };
 
 /** UI-R2, UI-R11, UI-R12: one request, checked in that order: host, secret, then the page or the action. */
-const route = (server, request, response) => {
+const route = async (server, request, response) => {
   // RMT-R4: the remote name has its own rules: the launch secret is not even looked at there.
   const path = requestPath(request.url);
-  const access = accessOf(server, path, request);
+  const { access, forgotten } = accessOf(server, path, request);
+  if (forgotten.length > 0) await removeForgotten(server, forgotten);
   if (access.kind === "misdirected") {
     complainOnceAMinute(server, "host", `nbs ui: a request for another address was refused (421). Its Host: ${hostForLog(request.headers.host)}`);
     return send(response, 421, refusalPage(421));
