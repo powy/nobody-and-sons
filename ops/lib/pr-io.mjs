@@ -230,7 +230,7 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
     return { error: error.message };
   }
   // PRM-D20: the branch's kit report names the PR first; a wrong one stops, never falls back to a commit's subject.
-  const fromReport = reportTitle(branch, content.reports);
+  const fromReport = reportTitle(content.reports);
   if (fromReport?.error) return { error: `${branch}: ${fromReport.error}` };
   const fromCommits = fromReport ? null : prTitle(branch, content.commits);
   const continued = fromReport || fromCommits ? null : mergedTitle(branch, { prsOf, staging: paths.staging });

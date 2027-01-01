@@ -154,7 +154,7 @@ Feature flag: none — cleanup after validation in production: none
 | SND-S2 | nbs pr --check lists the problems of branches, sending nothing, needing no terminal | SND-R2, SND-R12 | usable alone | branch `feat/send-check` | [S2](../reports/SND/S2_2026-12-27-0454Z_none_send-check.md) | in review |
 | SND-S3 | Each branch's line says what its checks record proves for its tip | SND-R3 | usable alone | branch `feat/send-checks-record` | [S3](../reports/SND/S3_2026-12-27-0516Z_none_send-checks-record.md) | in review |
 | SND-S4 | nbs pr --ready sends every ready branch, bases first, after one approval | SND-R5 | usable alone; readiness ignores work in the VM until S6 and conflicts until S12 | branch `feat/send-ready` | [S4](../reports/SND/S4_2026-12-27-0545Z_none_send-ready.md) | in review |
-| SND-S5 | A pull request takes its report's title even when its type differs from the branch's | SND-R8 | usable alone | | none | todo |
+| SND-S5 | A pull request takes its report's title even when its type differs from the branch's | SND-R8 | usable alone | branch `feat/send-title-decides` | [S5](../reports/SND/S5_2026-12-27-1031Z_none_send-title-decides.md) | in review |
 | SND-S6 | A branch with work running or due in its VM is said before it is sent | SND-R9 | usable alone | | none | todo |
 | SND-S7 | nbs pr --check --json prints the same facts as one JSON document | SND-R4 | usable alone | | none | todo |
 | SND-S8 | nbs pr --prepare writes the plan it would send, named by its digest | SND-R6 | usable alone: a plan nothing reads yet | | none | todo |

@@ -111,6 +111,20 @@ test("PRM-D20 (review): no description under a PR already open (nothing new is s
   assert.doesNotMatch(text, /y{201}/);
 });
 
+test("SND-R8: the approval says, right under its title, that a branch's title has another type than the branch", () => {
+  const lines = approvalLines("shop", [
+    { name: "feat/a", base: "main", title: "fix(a): the a", body: "Repairs a.\n" },
+    { name: "feat/b", base: "main", title: "feat(b): the b", body: "Adds b.\n" },
+    { name: "feat/c", base: "main", nothing: true },
+    { name: "feat/d", base: "main", title: "docs(d): the d", openPr: 7, body: "Says d.\n" },
+  ]);
+  const at = lines.indexOf("  1. feat/a → main: fix(a): the a");
+  assert.deepEqual(lines.slice(at + 1, at + 3), ["     title: type fix, branch type feat", "     Repairs a."]);
+  // With an open PR too, as nbs pr --check says it.
+  assert.ok(lines.includes("     title: type docs, branch type feat"));
+  assert.equal(lines.filter((line) => line.includes("branch type")).length, 2);
+});
+
 test("PRM-D16: two branches at the same tip, or one built on two unrelated branches of the batch: stopped, both named", () => {
   const same = batchOrder([{ name: "feat/a", ancestors: ["feat/b"] }, { name: "feat/b", ancestors: ["feat/a"] }]);
   // SND-R1: said under each of the two.
