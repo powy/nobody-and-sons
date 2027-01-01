@@ -5,12 +5,13 @@ export const pr: CommandModule = {
   name: "pr",
   usage: [
     "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
-    "  pr <project> --check [<branch>...]       the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal",
+    "  pr <project> --check [<branch>...] [--json]  the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal (--json: one JSON document, the notes on standard error)",
     "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, a base that is main, ready too or in an open PR",
     "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   ],
   spec: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
-  options: { sync: { type: "boolean" }, check: { type: "boolean" }, ready: { type: "boolean" } },
+  // json: nbs report takes it too; report.ts refuses it for every other command line.
+  options: { sync: { type: "boolean" }, check: { type: "boolean" }, ready: { type: "boolean" }, json: { type: "boolean" } },
   checks: {
     options: [
       ({ syncing, command }) => (syncing && command !== "pr" ? "--sync is only for nbs pr" : null),

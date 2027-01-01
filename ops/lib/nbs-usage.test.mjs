@@ -18,7 +18,7 @@ const EXPECTED_USAGE = [
   "  director prove-builders <project> <n>    have the director run the full check n times at once (2 to 8): the proof that lets maxConcurrentTasks count up to n",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
-  "  pr <project> --check [<branch>...]       the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal",
+  "  pr <project> --check [<branch>...] [--json]  the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal (--json: one JSON document, the notes on standard error)",
   "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, a base that is main, ready too or in an open PR",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
@@ -35,6 +35,7 @@ const EXPECTED_USAGE = [
 
 const GETOPT = (name) => `Unknown option '${name}'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "${name}"`;
 const AT_ONLY = "--at and --cancel are only for nbs director stop";
+const JSON_ONLY = "--json is only for nbs report times and nbs pr --check";
 const PORT_RULE = "--port expects a number from 1 to 65535";
 
 const REFUSALS = [
@@ -70,6 +71,12 @@ const REFUSALS = [
   [["pr", "shop", "--check", "--sync"], "--check and --sync can't go together"],
   [["pr", "shop", "feat/x", "--check", "--sync"], "--check and --sync can't go together"],
   [["pr", "shop", "--check", "--dry-run"], "nbs pr --check has no --dry-run: it changes nothing by itself"],
+  [["start", "shop", "--json"], JSON_ONLY],
+  [["pr", "shop", "--json"], JSON_ONLY],
+  [["pr", "shop", "feat/x", "--json"], JSON_ONLY],
+  [["pr", "shop", "--ready", "--json"], JSON_ONLY],
+  [["pr", "shop", "--sync", "--json"], JSON_ONLY],
+  [["pr", "shop", "--check", "--json", "--dry-run"], "nbs pr --check has no --dry-run: it changes nothing by itself"],
   [["start", "shop", "--ready"], "--ready is only for nbs pr"],
   [["pr", "--ready"], "nbs pr expects a project name"],
   [["pr", "shop", "--ready", "--sync"], "--ready and --sync can't go together"],
@@ -134,6 +141,13 @@ test("SND-R2: nbs pr --check takes no branch, one or several, and goes with no f
   assert.equal(Boolean(parsed("feat/a").check), false);
   // The other forms of SND: refused with --check, before and after they exist.
   for (const other of [["--ready"], ["--prepare"], ["--approve", "a".repeat(64)]]) assert.equal(parsed("--check", ...other).ok, false, other[0]);
+});
+
+test("SND-R4: --json goes with nbs pr --check, with branches or none; without it the command line is unchanged", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", "--check", ...args]);
+  assert.deepEqual([parsed("--json").ok, parsed("--json").check, parsed("--json").json], [true, true, true]);
+  assert.deepEqual([parsed("feat/a", "--json").json, parsed("feat/a", "--json").branches], [true, ["feat/a"]]);
+  assert.equal("json" in parsed(), false);
 });
 
 test("SND-R5: nbs pr --ready takes no branch, and has a dry run", () => {

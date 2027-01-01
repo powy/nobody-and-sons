@@ -1,7 +1,8 @@
-// What nbs pr --check prints (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R3): one value per branch, and its lines.
+// What nbs pr --check prints (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R3, SND-R4): one value per branch,
+// and its two forms, the lines and the JSON document.
 // Pure: pr-check-io.ts makes the checks.
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
-import type { BranchChecks, ChecksFacts } from "./pr-checks-plan.ts";
+import type { BranchChecks, ChecksFacts, ChecksState } from "./pr-checks-plan.ts";
 import { titleTypeNote } from "./pr-plan.mjs";
 import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
@@ -119,3 +120,47 @@ export const checkLines = (branches: CheckedBranch[], copyAge: number | null, ta
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
   return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge), ...unreadTasksLines(tasksUnread)] : []),...branches.flatMap(linesOf), ...countLines(branches)];
 };
+
+/** SND-R4, SND-D5: one branch of the document. Every text may come from the VM or GitHub: its reader trusts none. */
+export type DocumentBranch = {
+  branch: string;
+  tip: string | null;
+  base: string | null;
+  title: string | null;
+  /** one line each, the checks that couldn't run included */
+  problems: string[];
+  checks: { state: ChecksState; at: string | null };
+  vmWork: string[];
+  ready: boolean;
+  notReady: string[];
+  pullRequest: { number: number; url: string | null; head: string | null } | null;
+};
+
+/** The document of nbs pr --check --json: under one version a field may be added, never removed or given another meaning. */
+export type CheckDocument = { version: 1; project: string; at: string; copyAge: number | null; branches: DocumentBranch[] };
+
+/** A problem's first line: the others are commands to finish by hand. */
+const problemLine = ({ lines: [first], notChecked }: Problem): string => `${notChecked ? "not checked: " : ""}${oneLine(first)}`;
+
+const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, notReady, pullRequest }: CheckedBranch): DocumentBranch => ({
+  // The names and the title as they are, never cut: the reader finds a branch by its name, and JSON escapes them.
+  branch,
+  tip,
+  base,
+  title,
+  problems: problems.map(problemLine),
+  checks: { state: checks?.state ?? "none", at: checks?.at ?? null },
+  vmWork: vmWork.map(({ text }) => text),
+  ready: !notReady.length,
+  notReady,
+  pullRequest: pullRequest && { number: pullRequest.number, url: pullRequest.url, head: pullRequest.place === "unknown" ? null : pullRequest.head },
+});
+
+/** SND-R4: the same branches as checkLines prints, as one document. at: when the check was made (ISO 8601, UTC). */
+export const checkDocument = (branches: CheckedBranch[], { project, at, copyAge }: { project: string; at: string; copyAge: number | null }): CheckDocument => ({
+  version: 1,
+  project,
+  at,
+  copyAge,
+  branches: branches.map(documentBranch),
+});

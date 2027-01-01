@@ -64,7 +64,7 @@ export type CommandModule = {
   /** its lines of the usage text, in the order they are printed */
   usage: string[];
   spec: CommandSpec;
-  /** the options only this command owns, as util.parseArgs takes them */
+  /** the options this command owns, as util.parseArgs takes them; one that two commands take is declared the same in both */
   options?: Record<string, OptionDefinition>;
   checks?: CommandChecks;
 };

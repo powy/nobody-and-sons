@@ -407,7 +407,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? []);
+    if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
     if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
     return prWork(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
@@ -524,10 +524,10 @@ const observeMain = (repo) => {
 
 // PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (no password since ADR-0025) and factory's uid from passwd.
 /** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password only on a rule older than ADR-0025). */
-const bundleAsFactory = (project, { unattended = false, timeoutMs } = {}) => () => {
+const bundleAsFactory = (project, { unattended = false, timeoutMs, show = say } = {}) => () => {
   const words = bundleWords(project, { unattended });
-  say(`+ ${shellLine(words)}`);
-  return asFactory(words, { timeoutMs });
+  show(`+ ${shellLine(words)}`);
+  return asFactory(words, { timeoutMs, show });
 };
 
 /** PRN-D17 (B2), LOGS-D6: the VM's logs and director files to the archive by the hourly pass; any failure stops nbs project remove. */
@@ -779,14 +779,22 @@ const approveSpecWork = (config, project, branch, dryRun) => {
 };
 
 // SND-R2: nbs pr --check: no question, no terminal, no wait for anybody (sudo -n, a time limit).
-const checkWork = (config, project, branches) => {
+// SND-R4: with --json, the document alone goes to standard output, every other line to standard error.
+const checkWork = (config, project, branches, { json }) => {
+  const show = json ? complain : say;
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${[project, "--check", ...branches].join(" ")} (nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)`);
-  const result = runCheck(config, project, branches, { bundle: bundleAsFactory(project, { unattended: true, timeoutMs: COMMAND_LIMIT_MS }), factoryUid, gh: "gh", say });
+  show(`nbs pr ${[project, "--check", ...(json ? ["--json"] : []), ...branches].join(" ")} (nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)`);
+  const result = runCheck(config, project, branches, {
+    bundle: bundleAsFactory(project, { unattended: true, timeoutMs: COMMAND_LIMIT_MS, show }),
+    factoryUid,
+    gh: "gh",
+    say: show,
+    ...(json ? { sayDocument: (document) => say(JSON.stringify(document, null, 2)) } : {}),
+  });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
@@ -813,11 +821,11 @@ const prWork = (config, project, branches, dryRun) => {
 
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
 // ADR-0025), its output shown printable.
-const asFactory = (words, { timeoutMs } = {}) => {
+const asFactory = (words, { timeoutMs, show = say } = {}) => {
   // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
   const result = runLimited(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], timeoutMs, killSignal: "SIGTERM" });
   const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean).map(printable);
-  for (const line of lines) say(line);
+  for (const line of lines) show(line);
   if (result.status === 0) return { ok: true };
   // Review of FLW-S1: the wrapper's last words in the error, as runSync's retry reads them ("lacks").
   const wrapper = words.find((word) => word.startsWith("/opt/"));

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BatchFacts, HeadPlace } from "./pr-check-plan.ts";
-import { checkLines, checkedBranches } from "./pr-check-plan.ts";
+import { checkDocument, checkLines, checkedBranches } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
 import { branchChecks } from "./pr-checks-plan.ts";
 import { nameProblems, notChecked, problem } from "./pr-problems-plan.ts";
@@ -246,4 +246,132 @@ test("SND-R9, SND-Q9: the work a branch has in its VM is under its checks; what 
     "  ready",
     "1 ready, 2 not ready",
   ]);
+});
+
+// SND-R4: the same value as one JSON document.
+
+const NOW = "2026-12-24T10:00:00.000Z";
+const checked = (facts: Partial<BatchFacts>) =>
+  checkedBranches({ names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), lastPullRequests: new Map(), checks: new Map(), vmWork: new Map(), copyAge: null, ...facts });
+const documentOf = (facts: Partial<BatchFacts>) => checkDocument(checked(facts), { project: "shop", at: NOW, copyAge: facts.copyAge ?? null });
+
+test("SND-R4: a stack as one document: each branch with every field of the contract, in the order of the names", () => {
+  const [tipA, tipB, headB] = ["a", "b", "c"].map((digit) => digit.repeat(40)) as [string, string, string];
+  const facts: Partial<BatchFacts> = {
+    names: ["feat/a", "feat/b"],
+    entries: [
+      { name: "feat/a", title: "feat(send): list" },
+      { name: "feat/b", title: "fix(send): keep the commit" },
+    ],
+    bases: [
+      { name: "feat/a", base: "main" },
+      { name: "feat/b", base: "feat/a" },
+    ],
+    tips: new Map([
+      ["feat/a", tipA],
+      ["feat/b", tipB],
+    ]),
+    pullRequests: new Map([["feat/b", { number: 123, url: "https://example.invalid/pr/123", head: headB, place: "behind" as const }]]),
+    checks: new Map([
+      ["feat/a", PASSED],
+      ["feat/b", { state: "older-tip" as const, at: "2026-12-24T08:00:00Z", age: 7200 }],
+    ]),
+    vmWork: new Map([
+      ["feat/a", [{ text: "it can't follow main: conflicts in a.ts", moves: false }]],
+      ["feat/b", [{ text: "its tip will move: a correction is waiting", moves: true }]],
+    ]),
+    copyAge: 4800,
+  };
+  const expected = {
+    version: 1,
+    project: "shop",
+    at: NOW,
+    copyAge: 4800,
+    branches: [
+      { branch: "feat/a", tip: tipA, base: "main", title: "feat(send): list", problems: [], checks: { state: "full-pass", at: "2026-12-24T09:48:00Z" }, vmWork: ["it can't follow main: conflicts in a.ts"], ready: true, notReady: [], pullRequest: null },
+      {
+        branch: "feat/b",
+        tip: tipB,
+        base: "feat/a",
+        title: "fix(send): keep the commit",
+        problems: [],
+        checks: { state: "older-tip", at: "2026-12-24T08:00:00Z" },
+        vmWork: ["its tip will move: a correction is waiting"],
+        ready: false,
+        notReady: ["no full check at its tip", "work waiting in its VM"],
+        pullRequest: { number: 123, url: "https://example.invalid/pr/123", head: headB },
+      },
+    ],
+  };
+  assert.deepEqual(documentOf(facts), expected);
+  assert.deepEqual(JSON.parse(JSON.stringify(documentOf(facts))), expected, "nothing is lost once printed");
+});
+
+test("SND-R4: a problem is one line of text, a check that couldn't run is said as such; what isn't known is null", () => {
+  const document = documentOf({
+    names: ["feat/none", "fix/untitled"],
+    problems: [problem("feat/none", "the mailbox has no branch feat/none"), notChecked("feat/none", "its title", "no such branch"), problem("fix/untitled", ["no title\nfeat/fake", "git push origin fix/untitled"])],
+    bases: [{ name: "fix/untitled", base: null }],
+    tips: new Map([["fix/untitled", TIP]]),
+    checks: new Map([["fix/untitled", branchChecks(null, TIP, NOW)]]),
+  });
+  const none = { state: "none", at: null };
+  const unknown = { base: null, title: null, checks: none, vmWork: [], ready: false, notReady: ["1 problem"], pullRequest: null };
+  const [missing, untitled] = document.branches;
+  assert.equal(document.copyAge, null);
+  assert.deepEqual(missing, { branch: "feat/none", tip: null, problems: ["the mailbox has no branch feat/none", "not checked: its title (no such branch)"], ...unknown });
+  assert.equal(untitled?.problems.length, 1, "the commands to finish by hand are left out");
+  assert.match(untitled?.problems[0] ?? "", /^no title[^\n]*feat\/fake$/);
+  assert.deepEqual({ ...untitled, problems: [] }, { branch: "fix/untitled", tip: TIP, problems: [], ...unknown });
+});
+
+test("SND-R4: a title is carried as it is, the serializer escapes it; a pull request without a head commit has it null", () => {
+  const [branch] = documentOf({
+    names: ["feat/a"],
+    entries: [{ name: "feat/a", title: "feat(a): one\u202etwo" }],
+    bases: [{ name: "feat/a", base: "main" }],
+    tips: new Map([["feat/a", TIP]]),
+    checks: new Map([["feat/a", PASSED]]),
+    pullRequests: new Map([["feat/a", { number: 4, url: null, head: "not a commit", place: "unknown" as const }]]),
+  }).branches;
+  assert.equal(branch?.title, "feat(a): one\u202etwo");
+  assert.deepEqual(branch?.pullRequest, { number: 4, url: null, head: null });
+});
+
+test("SND-R4: a branch's name is never cut: it is what the reader finds the branch by", () => {
+  const [top, below] = [`feat/${"a".repeat(220)}`, `feat/${"b".repeat(220)}`];
+  const [branch] = documentOf({ names: [top], bases: [{ name: top, base: below }], tips: new Map([[top, TIP]]) }).branches;
+  assert.deepEqual([branch?.branch, branch?.base], [top, below]);
+});
+
+test("SND-R4: a branch already in main is not ready and says why; nothing to check is a document without a branch", () => {
+  const [merged] = documentOf({ names: ["feat/a"], nothing: [{ name: "feat/a" }], tips: new Map([["feat/a", TIP]]) }).branches;
+  assert.deepEqual([merged?.ready, merged?.notReady, merged?.checks], [false, ["its tip is already in main"], { state: "none", at: null }]);
+  assert.deepEqual(documentOf({ copyAge: 60 }), { version: 1, project: "shop", at: NOW, copyAge: 60, branches: [] });
+});
+
+test("SND-R4: the text and the document say the same of one value", () => {
+  const facts: Partial<BatchFacts> = {
+    names: ["feat/a", "feat/b"],
+    problems: [problem("feat/b", "feat/b is checked out")],
+    bases: [
+      { name: "feat/a", base: "main" },
+      { name: "feat/b", base: "feat/a" },
+    ],
+    tips: new Map([
+      ["feat/a", TIP],
+      ["feat/b", TIP],
+    ]),
+    checks: new Map([
+      ["feat/a", PASSED],
+      ["feat/b", PASSED],
+    ]),
+  };
+  const lines = checkLines(checked(facts), null);
+  const { branches } = documentOf(facts);
+  assert.equal(lines.filter((line) => line === "  ready").length, branches.filter(({ ready }) => ready).length);
+  for (const { problems, notReady } of branches) {
+    for (const text of problems) assert.ok(lines.includes(`  problem: ${text}`), text);
+    if (notReady.length) assert.ok(lines.includes(`  not ready: ${notReady.join("; ")}`), notReady.join("; "));
+  }
 });

@@ -3,14 +3,17 @@
 // `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
 // (tests can't use sudo), factory's uid by the current user's.
 // Also nbs pr --check, the same checks without a send (SND-R2, SND-R12), and nbs pr --ready, the ready branches (SND-R5).
-// Prerequisites: git and setsid (util-linux) on the PATH. Run: node --test "ops/**/*.integration.mjs"
+// Also nbs.mjs itself with --check --json, in a copy of the repo (SND-R4).
+// Prerequisites: git and setsid (util-linux) on the PATH; reads config/hosts/nbs-nobody-and-sons.json (the host copy's file).
+// Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
@@ -1641,4 +1644,138 @@ test("SND-R9: without a state copy nothing is said; a task file that can't be re
   rmSync(p.paths.state, { recursive: true });
   writeFileSync(p.paths.state, "not a folder");
   saysNothing();
+});
+
+// SND-R4: nbs pr --check --json.
+
+/** checking(), with the documents printed; said: the notes. */
+const checkingJson = (p, names, options = {}) => {
+  const documents = [];
+  return { ...checking(p, names, { sayDocument: (document) => documents.push(document), ...options }), documents };
+};
+
+test("SND-R4: the check gives one document with the facts of the text form, its notes apart, and ends the same way", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  recordOf(p, "feat/cart");
+  copiedAt(p, minutesAgo(80));
+  const head = ref(p.paths.mailbox, "refs/heads/feat/cart~1");
+  prsOnGitHub(p, [{ number: 5, state: "OPEN", url: "https://example.invalid/pr/5", headRefName: "feat/cart", baseRefName: "main", headRefOid: head }]);
+  const text = checking(p, []);
+  const { ok, error, said, documents } = checkingJson(p, []);
+  assert.deepEqual([ok, error], [text.ok, text.error]);
+  assert.equal(ok, false);
+  assert.deepEqual(said, []);
+  assert.equal(documents.length, 1);
+  const [{ version, project, at, copyAge, branches }] = documents;
+  assert.deepEqual([version, project], [1, p.project]);
+  assert.ok(Math.abs(Date.now() - Date.parse(at)) < 60_000 && at.endsWith("Z"), at);
+  assert.ok(copyAge >= 4800 && copyAge < 4900, String(copyAge));
+  assert.deepEqual(branches.map(({ branch, tip, base, title, ready }) => [branch, tip, base, title, ready]), [
+    ["feat/cart", tipOf(p, "feat/cart"), "main", "feat(cart): add the cart", true],
+    ["feat/menu", tipOf(p, "feat/menu"), "feat/cart", "feat(menu): the menu", false],
+    ["fix/untitled", tipOf(p, "fix/untitled"), "main", null, false],
+  ]);
+  assert.deepEqual(branches[0].pullRequest, { number: 5, url: "https://example.invalid/pr/5", head });
+  assert.equal(branches[0].checks.state, "full-pass");
+  assert.match(branches[2].problems[0], /^fix\/untitled has no commit titled/);
+  assert.equal(existsSync(lockOf(p)), false);
+});
+
+test("SND-R4: names the gate refuses are in the document too, with the state copy's age; what stops the whole run gives none", () => {
+  const p = fresh();
+  copiedAt(p, minutesAgo(5));
+  const refused = checkingJson(p, ["feature/x"], { bundle: () => assert.fail("no bundle is needed") });
+  assert.equal(refused.ok, false);
+  const [{ copyAge, branches }] = refused.documents;
+  assert.ok(copyAge >= 300 && copyAge < 400, String(copyAge));
+  assert.deepEqual(branches.map(({ branch, tip, ready, notReady }) => [branch, tip, ready, notReady]), [["feature/x", null, false, ["1 problem"]]]);
+  assert.match(branches[0].problems[1], /^not checked: /);
+  const stopped = checkingJson(p, [], { bundle: () => ({ ok: false, error: "no bundle" }) });
+  assert.equal(stopped.ok, false);
+  assert.deepEqual(stopped.documents, []);
+});
+
+test("SND-R4: task files that can't be read are a note, not a field", () => {
+  const p = fresh();
+  mkdirSync(join(p.paths.state, "tasks"), { recursive: true });
+  writeFileSync(join(p.paths.state, "tasks", "broken.json"), "{");
+  const { ok, said, documents } = checkingJson(p, []);
+  assert.equal(ok, true);
+  assert.equal(documents.length, 1);
+  assert.equal(said.length, 1);
+  assert.match(said[0], /^some task files of the state copy can't be read/);
+});
+
+test("SND-R4: a mailbox all in main gives a document without a branch; GitHub's main being another is a note", () => {
+  const p = fresh();
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "commit", "-q", "--allow-empty", "-m", "chore: on GitHub only");
+  git(other, "push", "-q", "origin", "main");
+  const ahead = checkingJson(p, []);
+  assert.equal(ahead.said.length, 1);
+  assert.match(ahead.said[0], /^GitHub's main is not the mailbox's/);
+  assert.equal(ahead.documents.length, 1);
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart:main");
+  git(p.seed, "push", "-q", "--force", p.origin, "feat/cart:main");
+  const { ok, said, documents } = checkingJson(p, []);
+  assert.equal(ok, true);
+  assert.deepEqual(said, []);
+  assert.deepEqual(documents.map(({ branches }) => branches), [[]]);
+});
+
+/** nbs.mjs itself, in a copy of the repo whose host file declares the project; sudo, gh and git's ls-remote stood in for. */
+const nbsOn = (p) => {
+  const repo = fileURLToPath(new URL("../..", import.meta.url));
+  const copy = join(p.tools, "repo");
+  for (const part of ["ops", "config", "package.json"]) cpSync(join(repo, part), join(copy, part), { recursive: true });
+  const { projects, ...host } = JSON.parse(readFileSync(join(copy, "config/hosts/nbs-nobody-and-sons.json"), "utf8"));
+  writeFileSync(join(copy, "config/hosts/box.json"), JSON.stringify({ ...host, layout: "split", paths: { root: config.root }, projects: { [p.project]: { github: "me/shop" } } }));
+  // The host file's repo; only ls-remote would reach it, and its stand-in answers.
+  git(p.checkout, "config", "remote.origin.url", "https://github.com/me/shop.git");
+  const bin = join(p.tools, "nbs-bin");
+  mkdirSync(bin);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  executable(join(bin, "git"), [`case " $* " in *" ls-remote "*) printf '%s\\trefs/heads/main\\n' '${ref(p.paths.mailbox, "refs/heads/main")}'; exit 0 ;; esac`, `exec '${realGit}' "$@"`]);
+  executable(join(bin, "gh"), [`exec '${p.options.gh}' "$@"`]);
+  const wrapper = join(p.tools, "wrapper.mjs");
+  writeFileSync(
+    wrapper,
+    `import { bundleBranches } from ${JSON.stringify(new URL("./bundle-wrappers-io.mjs", import.meta.url).href)};
+console.log("a line of the wrapper");
+process.exitCode = bundleBranches(${JSON.stringify(config)}, ${JSON.stringify(p.project)}).ok ? 0 : 1;
+`,
+  );
+  executable(join(bin, "sudo"), [`exec '${process.execPath}' '${wrapper}'`]);
+  // The factory account, which owns the bundle: this user.
+  const accounts = join(p.tools, "accounts.mjs");
+  writeFileSync(
+    accounts,
+    `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...rest) => (path === "/etc/passwd" ? \`factory:x:\${process.getuid()}:\${process.getgid()}::/:/bin/sh\\n\` : read(path, ...rest));
+syncBuiltinESMExports();
+`,
+  );
+  return (...args) =>
+    spawnSync(process.execPath, ["--import", accounts, join(copy, "ops/nbs.mjs"), ...args, "--host", "box"], { encoding: "utf8", input: "", timeout: 60_000, env: { ...cleanEnv(), PATH: `${bin}:${process.env.PATH}` } });
+};
+
+test("SND-R4: nbs pr --check --json: standard output is one JSON document, all the rest goes to standard error", () => {
+  const p = fresh();
+  const nbs = nbsOn(p);
+  const text = nbs("pr", p.project, "--check");
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^\+ sudo -n .*\na line of the wrapper\n/m);
+  const clean = nbs("pr", p.project, "--check", "--json");
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.deepEqual(JSON.parse(clean.stdout).branches.map(({ branch }) => branch), ["feat/cart"]);
+  assert.match(clean.stderr, new RegExp(`^nbs pr ${p.project} --check --json .*\\n\\+ sudo -n .*\\na line of the wrapper\\n$`));
+  const broken = nbs("pr", p.project, "--check", "feat/cart", "feat/nothere", "--json");
+  assert.equal(broken.status, 1);
+  assert.deepEqual(JSON.parse(broken.stdout).branches.map(({ branch, problems }) => [branch, problems.length]), [["feat/cart", 0], ["feat/nothere", 2]]);
+  assert.match(broken.stderr, /\nCannot continue: 1 problem in 1 branch: nothing was pushed\n$/);
 });
