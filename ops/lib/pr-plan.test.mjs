@@ -255,3 +255,17 @@ test("PRM-R9, PRM-D20: the dry run says each branch's base: the one given, or, i
 test("review of the batch: a push never becomes a delete: an empty or odd source is refused", () => {
   for (const commit of ["", "main", `-${"a".repeat(39)}`, null]) assert.throws(() => pushWords("feat/x", commit), /not a commit id/);
 });
+
+test("SND-R1 (review): a long title with a control character, or a long report path, is cut in the refusal; its words stay whole", () => {
+  assert.equal(titleRefusal("fix: a\tb"), "the title has control characters: fix: a\tb");
+  const refusal = titleRefusal(`fix: \t${"x".repeat(100_000)}`);
+  assert.match(refusal, /^the title has control characters: fix: \tx+…$/);
+  assert.ok(refusal.length < 300, String(refusal.length));
+  const path = `docs/reports/2026-12-12-1015Z_none_${"a".repeat(5000)}.md`;
+  for (const text of ["no title", "# docs: another type\n"]) {
+    const { error } = reportTitle("feat/cart", [{ path, text }]);
+    assert.match(error, /^docs\/reports\/2026-12-12-1015Z_none_a+…/);
+    assert.match(error, /nothing was pushed; fix the report in the VM$/);
+    assert.ok(error.length < 500, String(error.length));
+  }
+});

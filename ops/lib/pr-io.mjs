@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
-import { branchRefusal, bundleRefsRefusal, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -106,7 +106,7 @@ const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch
   const hasMain = inStaging(staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
   const not = [...(hasMain ? ["refs/heads/main"] : []), ...(base !== "main" ? [`refs/heads/${base}`] : [])];
   const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", at, ...(not.length ? ["--not", ...not] : [])]);
-  if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${failed(logged)}`);
+  if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${cutValue(printable(failed(logged)))}`);
   const commits = logged.stdout
     .split("\n")
     .filter(Boolean)
@@ -117,13 +117,13 @@ const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch
   if (!hasMain) return { commits, reports: [] };
   // -z: names as they are (no quoting of accented names); each report read whole, or the run stops (review).
   const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/${base}...${at}`, "--", "docs/reports/"]);
-  if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${failed(listed)}`);
+  if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${cutValue(printable(failed(listed)))}`);
   const reports = listed.stdout
     .split("\0")
     .filter((path) => path && !path.split("/").pop().startsWith("_"))
     .map((path) => {
       const shown = inStaging(staging, ["show", `${at}:${path}`]);
-      if (shown.status !== 0) throw new Error(`the report ${path} can't be read: ${failed(shown)}`);
+      if (shown.status !== 0) throw new Error(`the report ${cutValue(printable(path))} can't be read: ${cutValue(printable(failed(shown)))}`);
       return { path, text: shown.stdout };
     });
   return { commits, reports };
@@ -191,7 +191,8 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, 
 
 /**
  * PRM-R2, PRM-D14, PRM-D16: a branch's title and content, from the staging repo, counted from its base: {title,
- * content}, or {error} (no title: the lines to finish by hand). Shared with the batch, which reads them before asking.
+ * content}, or {error} (no title: the lines to finish by hand, given as lines too; ghFailed when gh did, which stops a
+ * whole batch, SND-R1). Shared with the batch, which reads them before asking.
  */
 export const branchTitle = (config, project, branch, { base = "main", gh, commit }) => {
   const paths = workspacePaths(config, project);
@@ -207,20 +208,19 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
   if (fromReport?.error) return { error: `${branch}: ${fromReport.error}` };
   const fromCommits = fromReport ? null : prTitle(branch, content.commits);
   const continued = fromReport || fromCommits ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
-  if (continued?.error) return { error: continued.error };
+  if (continued?.error) return { error: continued.error, ghFailed: true };
   const title = fromReport?.title ?? fromCommits ?? continued;
   const badTitle = title && titleRefusal(title);
   // Review: the message names what to fix: the report's # line, or the commit's subject.
   if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; ${fromReport ? "fix the # line of the branch's kit report (docs/reports/) in the VM" : "fix the commit's subject in the VM"}` };
   if (!title) {
-    return {
-      error: [
-        `${branch} has no commit titled "${branch.split("/")[0]}(<scope>): …" (PRM-R2): nothing was pushed. To finish by hand, in ${checkout}:`,
-        `  ${shellLine(["git", "fetch", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`])}`,
-        `  ${shellLine(pushWords(branch))}`,
-        `  ${shellLine(ghCreateWords(branch, "<type>(<scope>): <title>", base).slice(0, -2))} --body "…"`,
-      ].join("\n"),
-    };
+    const lines = [
+      `${branch} has no commit titled "${branch.split("/")[0]}(<scope>): …" (PRM-R2): nothing was pushed. To finish by hand, in ${checkout}:`,
+      `  ${shellLine(["git", "fetch", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`])}`,
+      `  ${shellLine(pushWords(branch))}`,
+      `  ${shellLine(ghCreateWords(branch, "<type>(<scope>): <title>", base).slice(0, -2))} --body "…"`,
+    ];
+    return { error: lines.join("\n"), lines };
   }
   return { title, content };
 };
