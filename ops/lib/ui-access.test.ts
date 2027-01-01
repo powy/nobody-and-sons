@@ -116,7 +116,9 @@ test("RMT-R5: a code is taken only from the pair page itself: same origin, both 
     { "sec-fetch-site": undefined }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "none" }, { "sec-fetch-site": "cross-site" },
     { origin: undefined }, { origin: "null" }, { origin: `http://${remote.name}` }, { origin: `https://${remote.name}:443` }, { origin: "https://other.tail1234.ts.net" }, { origin: `https://${remote.name}.evil.example` },
   ];
-  for (const headers of wrong) assert.deepEqual(ask({ method: "POST", path: "/pair", cookie: UNKNOWN, headers: { ...SAME_ORIGIN, ...headers } }), REFUSED, JSON.stringify(headers));
+  for (const headers of wrong) {
+    for (const cookie of [PHONE, UNKNOWN, undefined]) assert.deepEqual(ask({ method: "POST", path: "/pair", cookie, headers: { ...SAME_ORIGIN, ...headers } }), REFUSED, `${JSON.stringify(headers)} ${cookie}`);
+  }
 });
 
 test("RMT-R4: the loopback address and port is local, with or without ui.remote, whatever else the request holds", () => {

@@ -15,9 +15,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./commands/ui.ts";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
-import { makeCode, pairDevice } from "./ui-pairing-io.ts";
+import { makeCode, pairDevice, recordSeen } from "./ui-pairing-io.ts";
 import { normalizeCode } from "./ui-pairing.ts";
 import { serveUi } from "./ui-server.mjs";
+import { stylesheetAddress } from "./ui-static.ts";
 
 const ADDRESS = "127.8.7.38";
 const NAME = "box.tail1234.ts.net";
@@ -423,6 +424,32 @@ test("RMT-R6: last seen is written, and the cookie sent again, at most once a mi
   } finally {
     releaseLock(lockFile);
   }
+});
+
+test("RMT-R6: a static file, a refusal and a form sent to /pair neither write last seen nor send the cookie again", async () => {
+  startAgain();
+  const { port } = await serve();
+  const cookie = await pairPhone(port);
+  const old = secondsAgo(61);
+  setLastSeen(old);
+  const asked: [number, Parameters<typeof call>[1]][] = [
+    [200, { path: stylesheetAddress(), headers: { cookie } }],
+    [403, { path: "/run", headers: { cookie } }],
+    [403, { method: "POST", path: "/pair", body: "code=CCCCC-CCCCC", headers: { ...SAME_ORIGIN, cookie } }],
+  ];
+  for (const [status, given] of asked) {
+    const answer = await call(port, given);
+    assert.deepEqual([answer.status, answer.headers["set-cookie"]], [status, undefined], given?.path);
+    assert.equal(store().devices[0].lastSeen, old, given?.path);
+  }
+});
+
+test("RMT-R6: a device removed since its request was recognized is not written back", async () => {
+  startAgain();
+  await pairPhone((await serve()).port);
+  const before = readFileSync(storeFile, "utf8");
+  assert.equal((await recordSeen(folder, "0011223344556677", new Date())).ok, false);
+  assert.equal(readFileSync(storeFile, "utf8"), before);
 });
 
 test("RMT-R6: a last-seen time that can't be written doesn't stop the page", { skip: process.getuid?.() === 0 && "root writes everywhere" }, async () => {
