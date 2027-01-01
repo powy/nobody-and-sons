@@ -147,7 +147,7 @@ const main = (args) => {
   const decision = gateDecision(parsed.settings, quota, now, { nextProbeAt: waitForProbe });
   console.log(gateReport(decision, quota).trimEnd());
   const floor = weekFloor(quota, earlier);
-  // The fields the gate doesn't own (`specs`, `fullChecks`, `upkeep`, `correctionWaits`…) are the loop's: kept (ROL-R16).
+  // The fields the gate doesn't own (`specs`, `fullChecks`, `upkeep`, `builders`, `correctionWaits`…) are the loop's: kept (ROL-R16, DIR-R16).
   const { weekFloor: _earlier, ...kept } = previous;
   if (!dryRun) writeStatus(statusPath, { ...kept, ...gateStatus(decision, quota, now), ...(floor ? { weekFloor: floor } : {}) });
   return decision.go ? 0 : 1;

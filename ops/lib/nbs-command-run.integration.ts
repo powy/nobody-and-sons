@@ -87,6 +87,7 @@ test("the commands nbs.mjs starts itself still reach their own refusal of an und
   assertUndeclared("stop", "shop");
   assertUndeclared("director", "start", "shop");
   assertUndeclared("director", "send", "shop", "plan");
+  assertUndeclared("director", "prove-builders", "shop", "2");
   assertUndeclared("pr", "shop", "feat/x");
   assertUndeclared("pr", "shop", "--sync");
   assertUndeclared("review", "push", "shop");

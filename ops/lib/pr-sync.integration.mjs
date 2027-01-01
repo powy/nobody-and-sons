@@ -3,8 +3,9 @@
 // Prerequisites: git on the PATH. Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import childProcess, { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
@@ -26,7 +27,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-sync-"));
-  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 16 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 20 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -207,4 +208,52 @@ test("review: a mailbox rebuilt since (it lacks the main the staging repo rememb
   assert.equal(result.ok, true, result.error);
   assert.match(said.join("\n"), /whole history once/);
   assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), maybeRef(p.origin, "refs/heads/main"));
+});
+
+test("SND-R6: a sync that never waits: git told never to ask, no password prompt for the take, an origin without an answer stops it", () => {
+  const p = fresh();
+  const said = [];
+  const brought = runSync(config, p.project, { ...p.options, promptless: true, timeoutMs: 60_000, say: (line) => said.push(line) });
+  assert.equal(brought.ok, true, brought.error);
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), maybeRef(p.origin, "refs/heads/main"));
+  assert.ok(said.some((line) => line.startsWith("+ sudo -n -u factory ")), said.join("\n"));
+  const seen = join(scratch, `ssh-env-${p.project}`);
+  const ssh = join(scratch, `slow-ssh-${p.project}`);
+  writeFileSync(ssh, `#!/bin/sh\nenv > '${seen}'\nexec sleep 30\n`, { mode: 0o755 });
+  git(p.checkout, "remote", "set-url", "origin", "ssh://git@example.invalid/shop.git");
+  git(p.checkout, "config", "core.sshCommand", ssh);
+  const started = Date.now();
+  const { ok, error } = runSync(config, p.project, { ...p.options, promptless: true, timeoutMs: 2000, take: () => assert.fail("factory is not asked") });
+  assert.ok(Date.now() - started < 20_000, "it doesn't wait for the answer");
+  assert.equal(ok, false);
+  assert.match(error, /GitHub's main can't be fetched: no answer in 2 s/);
+  assert.equal(existsSync(join(p.paths.userDrop, "sync.lock")), false);
+  const env = readFileSync(seen, "utf8").split("\n");
+  for (const setting of ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"]) assert.ok(env.includes(setting), setting);
+});
+
+test("SND-R6, PRM-R9: the dry run of a sync that never waits shows the take without a password prompt", () => {
+  const p = fresh();
+  const said = [];
+  assert.equal(runSync(config, p.project, { ...p.options, dryRun: true, promptless: true, timeoutMs: 60_000, take: () => assert.fail("factory is not asked"), say: (line) => said.push(line) }).ok, true);
+  assert.match(said.join("\n"), /sudo -n -u factory .*nbs-take-main/);
+});
+
+test("SND-R6: every network command of a sync that never waits gets the time limit: ls-remote and the fetch", () => {
+  const p = fresh();
+  const network = [];
+  const real = childProcess.spawnSync;
+  childProcess.spawnSync = (command, args, options) => {
+    const word = ["ls-remote", "fetch"].find((name) => args.includes(name));
+    if (word) network.push([word, options.timeout]);
+    return real(command, args, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(runSync(config, p.project, { ...p.options, promptless: true, timeoutMs: 60_000 }).ok, true);
+  } finally {
+    childProcess.spawnSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(network, [["ls-remote", 60_000], ["fetch", 60_000], ["ls-remote", 60_000]]);
 });
