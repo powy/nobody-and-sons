@@ -16,6 +16,9 @@ test("DIR-R1: no settings file takes every default", () => {
     fullCheckCommand: null,
     reuseFullCheck: true,
     fullCheckRuns: 2,
+    suiteCommand: null,
+    suiteWhen: "stack",
+    suiteHours: 2,
     generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
@@ -47,6 +50,9 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     fullCheckCommand: null,
     reuseFullCheck: true,
     fullCheckRuns: 2,
+    suiteCommand: null,
+    suiteWhen: "stack",
+    suiteHours: 2,
     generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
@@ -227,5 +233,15 @@ test("ROL-R20: unmergedLimit is a whole number from 1, absent by default; anythi
   for (const unmergedLimit of [1, 6]) assert.equal(parseSettings(JSON.stringify({ unmergedLimit })).settings?.unmergedLimit, unmergedLimit);
   for (const unmergedLimit of [0, -1, 1.5, "6", null, true]) {
     assert.match(parseSettings(JSON.stringify({ unmergedLimit })).error ?? "accepted", /unmergedLimit must be a whole number from 1/, String(unmergedLimit));
+  }
+});
+
+test("CHK-R2, CHK-D10: suiteCommand, the big tests, none by default; when they enter their queue; the hours a run may take", () => {
+  for (const given of [{ suiteCommand: "npm run e2e" }, { suiteCommand: null }, { suiteHours: 0.5 }, ...["stack", "branch", "idle", "asked"].map((suiteWhen) => ({ suiteWhen }))]) {
+    const [[key, value]] = Object.entries(given);
+    assert.equal(parseSettings(JSON.stringify(given)).settings?.[key], value, JSON.stringify(given));
+  }
+  for (const given of [{ suiteCommand: "" }, { suiteCommand: true }, { suiteWhen: "always" }, { suiteWhen: null }, { suiteHours: 0 }, { suiteHours: "2" }]) {
+    assert.match(parseSettings(JSON.stringify(given)).error ?? "", new RegExp(`^${Object.keys(given)[0]} must be `), JSON.stringify(given));
   }
 });
