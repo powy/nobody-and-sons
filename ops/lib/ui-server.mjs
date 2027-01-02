@@ -367,8 +367,9 @@ const busyWith = ({ label }) => `another command is running (${label})`;
  * that leaves only stops the page; the command goes on and its file is completed.
  * @param {{formToken: import("./ui.mjs").FormToken, log: ReturnType<typeof actLog>}} sender what the answer's forms
  *   carry, and where the act is logged (RMT-R8)
+ * @param {typeof server.pending} offers the real runs still offered once this one is admitted (UI-R7)
  */
-const run = async (server, action, sender, response) => {
+const run = async (server, action, sender, response, offers = server.pending) => {
   const { formToken, log } = sender;
   const started = new Date();
   const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
@@ -388,6 +389,8 @@ const run = async (server, action, sender, response) => {
     const busy = admitRun(claim.running);
     return refuseForm(sender, busyWith(claim.running), busy.status, busy.page, response);
   }
+  // UI-R7: only now: a real run refused above keeps its offer, and the others.
+  server.pending = offers;
   // RMT-R8: no act without its first line.
   const logged = log.start();
   if (!logged.ok) {
@@ -469,9 +472,8 @@ const runForm = (server, fields, sender, response) => {
   // UI-R7: the real run of a dry run only through the token that run's page carried, used up as it starts (kept when refused).
   if (fields.real !== undefined) {
     const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
-    server.pending = started.pending;
     if (!started.ok) return refuseForm(sender, started.error ?? busyWith(running), started.status, started.page ?? refusalPage(started.status, started.error), response);
-    return run(server, started.action, sender, response);
+    return run(server, started.action, sender, response, started.pending);
   }
   const admitted = admitRun(running);
   if (!admitted.ok) return refuseForm(sender, busyWith(running), admitted.status, admitted.page, response);
