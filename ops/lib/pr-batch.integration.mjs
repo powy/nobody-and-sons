@@ -1222,6 +1222,18 @@ test("SND-R3: the check reads each branch's record in the state copy and says wh
   assert.deepEqual(checksSaid(checking(p, ["feat/empty"]).said), []);
 });
 
+test("SND-R3, SND-R5, CHK-D13: a branch of documents only: the check says that no full check is needed, and --ready sends it", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart", { level: "documents", kind: "npm run lint" });
+  copiedAt(p, minutesAgo(5));
+  const { said } = checking(p, ["feat/cart"]);
+  assert.deepEqual(checksSaid(said), ["the state copy is 5 min old", "  checks: full check: not needed, documents only (12 min ago)"]);
+  assert.equal(readinessSaid(said, "feat/cart"), "ready");
+  const { ok, error } = readying(p);
+  assert.equal(ok, true, error);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), tipOf(p, "feat/cart"));
+});
+
 test("SND-R3: a record or a state copy that can't be read is no record, never an error", () => {
   const p = fresh();
   const said = () => {

@@ -163,8 +163,9 @@ export const parseChecksRecord = (text) => {
   if (!isOid(value.sha)) return { error: "record unreadable: sha is not a full commit id" };
   if (value.result !== "pass" && value.result !== "fail") return { error: "record unreadable: result is not pass or fail" };
   const text64 = (field) => (typeof value[field] === "string" ? oneLine(value[field].slice(0, 200)) : "");
-  // CHK-R6: a record without a level (written before it existed) is a light one.
-  return { sha: value.sha, result: value.result, kind: text64("kind"), level: value.level === "full" ? "full" : "light", at: text64("at"), log: text64("log") };
+  // CHK-R6: a record without a level (written before it existed), or with one not known here, is a light one.
+  const level = value.level === "full" || value.level === "documents" ? value.level : "light";
+  return { sha: value.sha, result: value.result, kind: text64("kind"), level, at: text64("at"), log: text64("log") };
 };
 
 /**
@@ -184,8 +185,8 @@ export const readiness = ({ records, tips }) => {
     if (record.kind === "none") return { name, state: "noChecks", record };
     const tip = tips.get(name);
     if (tip && tip !== record.sha) return { name, state: "older", record };
-    // CHK-R6: only a full pass for the tip makes a branch ready; a light pass (a refresh) waits for the loop's full check.
-    return { name, state: record.level === "full" ? "ready" : "light", record };
+    // CHK-R6: a full pass for the tip makes a branch ready, or the light pass of documents only (CHK-D13); another light pass (a refresh) waits for the loop's full check.
+    return { name, state: record.level === "full" || record.level === "documents" ? "ready" : "light", record };
   });
 };
 
@@ -207,7 +208,7 @@ const cut = (items, render) => [...items.slice(0, SHOWN).map(render), ...(items.
 const short = (sha) => (sha ? sha.slice(0, 12) : "?");
 const WHY = {
   // REV-R8 (review): a record's fields are the VM's: escaped.
-  ready: (entry) => `claimed ready, unverified (${untrusted(entry.record.kind || "checks")} passed on ${short(entry.record.sha)}, ${untrusted(entry.record.at || "time unknown")})`,
+  ready: (entry) => `claimed ready, unverified (${entry.record.level === "documents" ? "documents only, no full check needed; " : ""}${untrusted(entry.record.kind || "checks")} passed on ${short(entry.record.sha)}, ${untrusted(entry.record.at || "time unknown")})`,
   failed: (entry) => `failed (${untrusted(entry.record.kind || "checks")} on ${short(entry.record.sha)}, log ${untrusted(entry.record.log || "?")})`,
   older: (entry) => `record for an older tip: the tip doesn't match its record (${short(entry.record.sha)}): run the checks again`,
   light: (entry) => `light check only (${untrusted(entry.record.kind || "checks")} passed on ${short(entry.record.sha)} after a refresh): not ready until the full check passes`,

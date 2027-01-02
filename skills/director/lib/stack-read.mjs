@@ -1,15 +1,16 @@
-// What the director's folder and the mailbox, as last fetched, say of the delivered branches: their stacks, and what the
-// big tests must know of them (spec docs/specs/CHK-full-checks.md, CHK-D8, CHK-D10). Reads only: I/O, shared by the loop and
-// the request for the big tests (CHK-D12). `paths`: { folder (the director's), tasks (its task files' folder), checkout }.
+// What the director's folder and the mailbox, as last fetched, say of the delivered branches: their stacks, what the big
+// tests must know of them, and which check a branch needs (spec docs/specs/CHK-full-checks.md, CHK-D8, CHK-D10, CHK-D13).
+// Reads only: I/O, shared by the loop, a session's full check and the request for the big tests (CHK-D12). `paths`: { folder (the director's), tasks (its task files' folder), checkout }.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { checksRecordPath } from "./checks-record.mjs";
 import { parseCorrectionName } from "./corrections.mjs";
+import { changedPaths, changesOnlyDocuments } from "./documents.mjs";
 import { readIfPresent, readTasks } from "./files.mjs";
 import { followBase, followDue, followOrder } from "./follow.mjs";
 import { git } from "./git.mjs";
 import { contains, mergedTasks } from "./merged.mjs";
-import { fullVerdict, stacksOf } from "./stack-check.mjs";
+import { fullVerdict, isDocumentsRecord, stacksOf } from "./stack-check.mjs";
 import { suiteRecordPath, suiteVerdict } from "./suite.mjs";
 
 /** The mailbox's branches and their tips, as last fetched; null when git can't read them. */
@@ -31,9 +32,26 @@ export const readChecksRecord = (paths, branch) => {
   }
 };
 
+/** CHK-D13: the paths a commit changes against its branch's base, as last fetched, both sides of a rename; null when git can't tell. */
+const readChangedPaths = (checkout, base, commit) => {
+  const diff = git(checkout, "diff", "--name-status", "--no-renames", "--ignore-submodules=none", "-z", `origin/${base}...${commit}`);
+  return diff.status === 0 ? changedPaths(diff.out) : null;
+};
+
+/**
+ * CHK-D13: the check a commit of a branch needs before it is delivered: { level, name, settings }: "full", or "documents" when it
+ * changes only documents against `base`; `name`: what that check is called; `settings`: the project's, whose full check is
+ * then its light one. Without a light check, every branch needs the full one.
+ */
+export const checkNeeded = (checkout, settings, { base, commit }) => {
+  const { checkCommand, fullCheckCommand, documentPaths } = settings;
+  const isDocumentsOnly = checkCommand !== null && fullCheckCommand !== null && changesOnlyDocuments(readChangedPaths(checkout, base, commit), documentPaths);
+  return isDocumentsOnly ? { level: "documents", name: "light check", settings: { ...settings, fullCheckCommand: checkCommand } } : { level: "full", name: "full check", settings };
+};
+
 /**
  * CHK-D8: the done, unmerged tasks as their stacks' checks need them: { tasks, tips, stacks (stacksOf's), recordOf(id),
- * verdictOf(id) }, their records read now.
+ * verdictOf(id), isDocumentsOnly(id) (CHK-D13) }, their records read now.
  */
 export const readStacks = (paths, tips, merged) => {
   const tasks = readTasks(paths.tasks);
@@ -47,6 +65,7 @@ export const readStacks = (paths, tips, merged) => {
     stacks: stacksOf({ order, tasks, bases, tips, contains: (lower, upper) => contains(paths.checkout, lower, upper) }),
     recordOf,
     verdictOf: (id) => fullVerdict(recordOf(id), tips.get(tasks[id].branch)),
+    isDocumentsOnly: (id) => isDocumentsRecord(recordOf(id), tips.get(tasks[id].branch)),
   };
 };
 
@@ -80,7 +99,7 @@ export const readSuiteView = (paths, { suiteWhen }) => {
   const fetched = readFetchedTips(checkout);
   if (fetched === null) return null;
   const merged = mergedTasks(checkout, readTasks(paths.tasks), { fetch: false });
-  const { tasks, tips, stacks, verdictOf: fullVerdictOf } = readStacks(paths, fetched, merged);
+  const { tasks, tips, stacks, verdictOf: fullVerdictOf, isDocumentsOnly } = readStacks(paths, fetched, merged);
   const records = new Map([...new Set(stacks.flat())].map((id) => [id, readSuiteRecord(paths, tasks[id].branch)]));
   const suiteVerdictOf = (id) => suiteVerdict(records.get(id), tips.get(tasks[id].branch));
   const followsSoon = (id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh";
@@ -92,5 +111,5 @@ export const readSuiteView = (paths, { suiteWhen }) => {
     const baseTip = tips.get(base);
     return base !== "main" && suiteVerdict(readSuiteRecord(paths, base), baseTip) === "failed" && contains(checkout, baseTip, tips.get(tasks[id].branch));
   };
-  return { stacks, tasks, tips, when: suiteWhen, merged, records, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow };
+  return { stacks, tasks, tips, when: suiteWhen, merged, records, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow, isDocumentsOnly };
 };

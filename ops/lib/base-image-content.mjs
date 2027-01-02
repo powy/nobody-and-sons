@@ -59,6 +59,7 @@ const LOOP_SCRIPTS = [
   "lib/clean-copy.mjs",
   "lib/corrections.mjs",
   "lib/disk.mjs",
+  "lib/documents.mjs",
   "lib/files.mjs",
   "lib/fill.mjs",
   "lib/folder-check.mjs",

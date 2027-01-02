@@ -76,15 +76,15 @@ export const resolutionProblem = ({ raw, parents: [first, second], onGitHub, fil
 
 /**
  * FLW-D15 (amended 2026-12-26): why the branch's checks record (readChecksRecord's) doesn't let a resolution go, or null
- * when it is a full pass that names this very tip.
+ * when it is a full pass, or that of documents only, that names this very tip.
  */
 export const recordProblem = (tip, record) => {
   if (!record) return "no checks record for the branch in the hourly copy";
   if (record.error) return record.error;
   if (record.sha !== tip) return `its checks record is for ${short(record.sha)}, not this tip`;
   if (record.result !== "pass") return "its check failed at this tip";
-  // REV-R3, CHK-R6: a project without a check command, or the light check of a refresh, proves too little.
-  if (record.kind === "none" || record.level !== "full") return "no full check has passed at this tip yet";
+  // REV-R3, CHK-R6: a project without a check command, or the light check of a refresh, proves too little; documents only need no more (CHK-D13).
+  if (record.kind === "none" || (record.level !== "full" && record.level !== "documents")) return "no full check has passed at this tip yet";
   return null;
 };
 

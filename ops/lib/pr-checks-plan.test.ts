@@ -23,6 +23,10 @@ test("SND-R3: a record against a tip: full pass, older tip, light check only, fa
     [{ level: "light" }, "light-only", "light check only (12 min ago)"],
     // CHK-R6: a record written before the levels.
     [{ level: undefined }, "light-only", "light check only (12 min ago)"],
+    // CHK-D13: documents only, no full check is needed: as good as its pass.
+    [{ level: "documents" }, "full-pass", "full check: not needed, documents only (12 min ago)"],
+    [{ level: "documents", sha: OLDER }, "older-tip", "passed at an older tip (12 min ago)"],
+    [{ level: "documents", result: "fail" }, "failed", "failed (12 min ago)"],
     [{ result: "fail" }, "failed", "failed (12 min ago)"],
     [{ result: "fail", sha: OLDER }, "failed", "failed (12 min ago)"],
     [{ result: "fail", kind: "none" }, "failed", "failed (12 min ago)"],

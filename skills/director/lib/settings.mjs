@@ -1,5 +1,6 @@
 // The director's settings (spec docs/specs/DIR-director.md, DIR-R1): ~/director/<project>/settings.json, written by
 // the user or the host. Every key is optional and takes its default; a change applies from the next task.
+import { isPathPattern } from "./documents.mjs";
 
 export const DEFAULT_SETTINGS = Object.freeze({
   quota: Object.freeze({ fiveHourPercent: 80, weekPercent: 90, weeklyPacePercentPerDay: 14 }),
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // ROL-R16: a correction interrupts the running task, which goes on afterwards; false: it waits for its session's end.
   correctionsInterrupt: true,
   // ROL-R20: `unmergedLimit` has no default: absent, no number of unmerged branches holds the roadmap (DIR-D7).
+  // CHK-D13: nor `documentPaths`: absent, a document is what documents.mjs says.
 });
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -83,6 +85,7 @@ const TOP_KEYS = {
   fullCheckCommand: { check: isCommandOrNull, expected: "a shell command, or null (null holds the gate: \"true\" says there is nothing to run)" },
   reuseFullCheck: { check: isBoolean, expected: "true or false" },
   fullCheckRuns: { check: (value) => value === 1 || value === 2, expected: "1 or 2" },
+  documentPaths: { check: (value) => Array.isArray(value) && value.every(isPathPattern), expected: 'a list of path patterns from the repository\'s root, such as "docs/**" (empty: no branch is documents only)' },
   suiteCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   suiteWhen: { check: (value) => SUITE_WHEN.includes(value), expected: `one of ${SUITE_WHEN.join(", ")}` },
   suiteHours: { check: isPositive, expected: "a number above 0" },

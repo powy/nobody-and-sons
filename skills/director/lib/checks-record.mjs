@@ -27,5 +27,8 @@ export const checksRecordText = (record) => `${JSON.stringify(record, null, 2)}\
 /** PRM-R5: where a branch's record goes in the director's folder: checks/<type>/<slug>.json, as the host reads it. */
 export const checksRecordPath = (branch) => `checks/${branch}.json`;
 
-/** CHK-R6: a record's level: a record without the field (or a record that can't be read) is a light one. */
-export const recordLevel = (record) => (record?.level === "full" ? "full" : "light");
+/**
+ * CHK-R6: a record's level: a record without the field (or a record that can't be read) is a light one. CHK-D13: "documents",
+ * the light check of a branch that changes only documents, which needs no full one.
+ */
+export const recordLevel = (record) => (["full", "documents"].includes(record?.level) ? record.level : "light");

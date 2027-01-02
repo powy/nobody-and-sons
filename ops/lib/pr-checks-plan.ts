@@ -12,9 +12,10 @@ export type ChecksState = RecordState | "none";
 /**
  * What a record says of a tip. at: the record's own time (ISO 8601, UTC); null without a record, or when it holds no
  * such time. age: in seconds, negative when that time is ahead of this host's clock. missing: for none only, its words.
+ * isDocumentsOnly: a full-pass that is the light check's, all that a branch of documents only needs (CHK-D13).
  */
 export type BranchChecks =
-  | { state: RecordState; at: string | null; age: number | null; missing?: undefined }
+  | { state: RecordState; at: string | null; age: number | null; isDocumentsOnly?: true; missing?: undefined }
   | { state: "none"; at: null; age: null; missing: string };
 
 /** The checks of the branches to send, and the state copy's age in seconds (null: not known). */
@@ -45,7 +46,7 @@ export const branchChecks = (record: ChecksRecord | { error: string } | null, ti
   // The one state left is noChecks: a pass of a project that sets no check (REV-R3).
   if (state === undefined) return none("no check is set");
   const age = secondsSince(record.at, now);
-  return { state, at: age === null ? null : record.at, age };
+  return { state, at: age === null ? null : record.at, age, ...(state === "full-pass" && record.level === "documents" ? { isDocumentsOnly: true } : {}) };
 };
 
 const amount = (count: number, unit: string, rest: number, restUnit: string): string => `${count} ${unit}${rest ? ` ${rest} ${restUnit}` : ""}`;
@@ -70,7 +71,8 @@ const PROVEN: Record<RecordState, string> = {
 };
 
 /** SND-R3: a branch's checks in words, with the record's age. */
-export const checksText = (checks: BranchChecks): string => (checks.state === "none" ? checks.missing : `${PROVEN[checks.state]} (${recordAge(checks.age)})`);
+export const checksText = (checks: BranchChecks): string =>
+  checks.state === "none" ? checks.missing : `${checks.isDocumentsOnly ? "full check: not needed, documents only" : PROVEN[checks.state]} (${recordAge(checks.age)})`;
 
 /** SND-R3, SND-Q4: the state copy's age in words. */
 export const copyAgeText = (copyAge: number | null): string =>

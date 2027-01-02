@@ -67,10 +67,11 @@ test("VM-D26: agent is made to linger as the image does, before any file, so the
 test("VM-R18: every file is installed under a temporary name first, then all are renamed; a failed install removes them", () => {
   const removal = script.split("\n").find((line) => line.startsWith("remove_new() { sudo -n rm -f "));
   assert.ok(removal && script.indexOf(removal) < script.indexOf("remove_new;"), "the removal is defined before its first use");
+  assert.ok(script.indexOf("\ngive_up() { remove_new; exit 1; }\n") > 0 && script.indexOf("\ngive_up()") < firstInstall, "a failure removes them, then stops");
   for (const file of VM_LAYER) {
     assert.ok(removal.includes(` ${file.target}.nbs-new`), file.target);
-    assert.ok(script.includes(`"$d"/${file.source} ${file.target}.nbs-new || { remove_new; exit 1; }`), file.target);
-    assert.ok(script.includes(`sudo -n mv -f ${file.target}.nbs-new ${file.target} || { remove_new; exit 1; }`), file.target);
+    assert.ok(script.includes(`"$d"/${file.source} ${file.target}.nbs-new || give_up\n`), file.target);
+    assert.ok(script.includes(`sudo -n mv -f ${file.target}.nbs-new ${file.target} || give_up\n`), file.target);
   }
   assert.ok(script.lastIndexOf("sudo -n install -D") < firstRename, "every install before the first rename");
 });
