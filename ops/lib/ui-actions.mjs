@@ -33,6 +33,9 @@ const ACTIONS = {
   "review-prepare-all": { words: ["review", "prepare"], target: "none", real: "at-once" },
 };
 
+/** Whether the target of an action is typed by the user, not written in its form (RMT-R7). */
+export const hasTypedTarget = (action) => Object.hasOwn(ACTIONS, action ?? "") && ACTIONS[action].target === "address";
+
 // What a run is called on the page and in its file: the script's command, then its words.
 const labelWords = (script, command) => (script === "nbs" ? ["nbs", ...command] : [script, ...command]);
 
@@ -143,7 +146,8 @@ export const terminalLines = (action, { repoDir, userNode, factoryNode, hostName
   return { nbsLine: shellLine(["node", `${repoDir}/ops/nbs.mjs`, ...action.command, "--host", hostName]), sudoLines };
 };
 
-const sameToken = (given, expected) => {
+/** Whether a token given is the one expected, compared in constant time. */
+export const sameToken = (given, expected) => {
   if (typeof given !== "string") return false;
   const a = Buffer.from(given);
   const b = Buffer.from(expected);

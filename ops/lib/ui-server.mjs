@@ -50,6 +50,7 @@ import {
   renderHome,
   requestPath,
   securityHeaderLines,
+  tokenOfForm,
 } from "./ui.mjs";
 import { vmName } from "./vm-content.mjs";
 import { portInUse } from "./ui-service-plan.ts";
@@ -57,6 +58,7 @@ import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
 import { classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
+import { deviceFormTokens, isDeviceForm } from "./ui-device-forms.ts";
 import { withoutUnseen } from "./ui-devices.ts";
 import { DEVICE_COOKIE, DEVICE_DAYS, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
 import { pairDevice, readStore, recordSeen, removeUnseen } from "./ui-pairing-io.ts";
@@ -182,13 +184,14 @@ const releaseRun = (server) => {
 /**
  * UI-R7, UI-R8: what the end of a run offers, with what it needs: a fresh one-time token kept in the server's pending
  * ones for a real run, or the terminal lines (sudo through the factory's Node once install-host has put it there).
+ * formToken: what the page's forms carry (FormToken, ui.mjs).
  */
-const offerFor = (server, action, result) => {
+const offerFor = (server, action, result, formToken) => {
   const offer = realOffer(action, result);
   if (offer.kind === "real") {
     const issued = issueRealToken(server.pending, action, { now: Date.now(), token: randomBytes(24).toString("base64url") });
     server.pending = issued.pending;
-    return { ...offer, label: realLabel(action), realToken: issued.token, formToken: server.formToken };
+    return { ...offer, label: realLabel(action), realToken: issued.token, formToken: tokenOfForm(formToken, { real: issued.token }) };
   }
   if (offer.kind === "terminal") {
     const where = { repoDir: REPO_DIR, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, hostName: server.config.hostName };
@@ -321,7 +324,7 @@ const pageWriter = (response) => {
  * UI-R4, UI-R5, UI-R9, UI-R10: one action: its output streamed into the page and written to its run file. A browser
  * that leaves only stops the page; the command goes on and its file is completed.
  */
-const run = async (server, action, response) => {
+const run = async (server, action, formToken, response) => {
   const started = new Date();
   const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
   // LAY-R6, LAY-R4: the run file goes in the instance folder's state/, which install-host makes, never this server.
@@ -369,7 +372,7 @@ const run = async (server, action, response) => {
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
     // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
-    const offer = offerFor(server, action, result);
+    const offer = offerFor(server, action, result, formToken);
     // Nothing runs any more once the page says so.
     releaseRun(server);
     // PRV-R7: after a review prepare (always real, PRV-D10), the reports it wrote, whatever its exit status (one project may fail alone).
@@ -392,19 +395,24 @@ const runRequest = async (server, request, response) => {
   const fields = parseForm(body) ?? {};
   const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
   if (refusal) return send(response, 403, refusalPage(403, refusal));
+  return runForm(server, fields, server.formToken, response);
+};
+
+/** UI-R7, UI-R9: what a form asks, once its sender and its token are checked; formToken: for the page that answers. */
+const runForm = (server, fields, formToken, response) => {
   const running = currentRun(server);
   // UI-R7: the real run of a dry run only through the token that run's page carried, used up as it starts (kept when refused).
   if (fields.real !== undefined) {
     const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
     server.pending = started.pending;
     if (!started.ok) return send(response, started.status, started.page ?? refusalPage(started.status, started.error));
-    return run(server, started.action, response);
+    return run(server, started.action, formToken, response);
   }
   const admitted = admitRun(running);
   if (!admitted.ok) return send(response, admitted.status, admitted.page);
   const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
   if (!action.ok) return send(response, 400, refusalPage(400, action.error));
-  return run(server, action, response);
+  return run(server, action, formToken, response);
 };
 
 const isPrepare = (action) => action.action === "review-prepare" || action.action === "review-prepare-all";
@@ -521,6 +529,17 @@ const renewDevice = async (server, device, request, response) => {
   else complainOnceAMinute(server, "seen", `nbs ui: a device's last-seen time was not written: ${seen.why}`);
 };
 
+/** RMT-R7: a form sent by a paired device. Past its checks it gets what the local page gets, the reason of a refusal included. */
+const runFromDevice = async (server, path, request, response) => {
+  const body = await readBody(request);
+  // RMT-R6: read again: the device may have been removed while it was sending its form.
+  const { access } = accessOf(server, path, request);
+  const fields = parseForm(body ?? "") ?? {};
+  if (body === null || access.kind !== "action" || !isDeviceForm(server.formKey, access.device.id, fields)) return refuseRemote(response);
+  await renewDevice(server, access.device, request, response);
+  return runForm(server, fields, deviceFormTokens(server.formKey, access.device.id), response);
+};
+
 /** RMT-R4: a request on the remote name, by what classifyRequest said of it. */
 const serveRemote = async (server, access, path, request, response) => {
   if (access.kind === "pair-page") return send(response, 200, pairPage());
@@ -530,13 +549,13 @@ const serveRemote = async (server, access, path, request, response) => {
     if (access.unknownDeviceOf !== undefined) noteUnknownDevice(server, access.unknownDeviceOf);
     return refuseRemote(response);
   }
+  if (access.kind === "action") return runFromDevice(server, path, request, response);
   await renewDevice(server, access.device, request, response);
   if (access.kind === "already-paired") return send(response, 303, "", { Location: "/" });
-  // RMT-D22: no form, whatever the device's rights: the server takes no action from a device yet.
-  return showPage(server, path, null, response);
+  return showPage(server, path, access.device.rights === "actions" ? deviceFormTokens(server.formKey, access.device.id) : null, response);
 };
 
-/** The page at a path of isPagePath; formToken is null for a browser that can only read. */
+/** The page at a path of isPagePath, its forms carrying formToken (FormToken, ui.mjs). */
 const showPage = (server, path, formToken, response) => {
   if (path.startsWith("/reports/")) return showReport(server, path.slice("/reports/".length), response);
   if (path.startsWith("/runs/")) return showRun(server, path.slice("/runs/".length), response);
@@ -606,6 +625,8 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       secret: service?.secret ?? randomBytes(24).toString("base64url"),
       refuseRun: service?.refuseRun,
       formToken: randomBytes(24).toString("base64url"),
+      // RMT-R7: what the tokens of the devices' forms are made with.
+      formKey: randomBytes(32),
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
       // RMT-R5: the folder of the store of paired devices.
