@@ -2,9 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readSendPlan } from "./pr-approve-plan.ts";
 import { changesNothing, retitleDifferences, retitleLines, shownDifferences } from "./pr-retitle-plan.ts";
-import type { GitHubPullRequest } from "./pr-retitle-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
-import type { PlanEntry, RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
+import type { GitHubPullRequest, PlanEntry,RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
 
 // SND-R10: the title and description of an open pull request beside those its branch's report gives now.
 

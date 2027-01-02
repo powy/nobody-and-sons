@@ -1,6 +1,6 @@
-// Whether a prepared plan may still be sent by nbs pr --approve (spec docs/specs/SND-send-without-typing.md, SND-R7,
-// SND-D1): its file read back, its age, and what moved since it was made. Pure: pr-approve-io.ts reads the file and the
-// present state.
+// Whether a prepared plan may still be approved by nbs pr --approve (spec docs/specs/SND-send-without-typing.md, SND-R7,
+// SND-D1): its file read back, its age, and what moved since it was made; for a retitle, pr-retitle-plan.ts adds what
+// moved on GitHub. Pure: pr-approve-io.ts reads the file and the present state.
 import { documentPullRequest } from "./pr-check-plan.ts";
 import type { BatchFacts, DocumentBranch, HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import { CHECKS_WORDS, UTC_TIME } from "./pr-checks-plan.ts";
@@ -8,7 +8,7 @@ import type { ChecksState } from "./pr-checks-plan.ts";
 import { branchRefusal, isOid, PR_BODY_MAX, titleRefusal } from "./pr-plan.mjs";
 import { shownValue } from "./pr-problems-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
-import type { Json, PlanEntry, PlannedBranch, SendPlan } from "./pr-send-plan.ts";
+import type { Json, PlanEntry, PlannedBranch, PreparedPlan, RetitledBranch, SendPlan } from "./pr-send-plan.ts";
 import { isObject } from "./review-plan.ts";
 
 /** What a plan is compared with: the facts of a batch of its branches, read now. main: null when the mailbox has none. */
@@ -18,8 +18,8 @@ export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" 
 const LIFE_MINUTES = 30;
 const MINUTE_MS = 60_000;
 
-/** The command that prepares a send of these branches again. */
-export const prepareAgain = (project: string, names: string[]): string => `nbs pr ${[project, ...names].join(" ")} --prepare`;
+/** The command that prepares a plan again. words: what followed the project: the branches, or --retitle and its branch. */
+export const prepareAgain = (project: string, words: string[]): string => `nbs pr ${[project, ...words].join(" ")} --prepare`;
 
 const isTextOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
 const isBranch = (value: unknown): value is string => typeof value === "string" && branchRefusal(value) === null;
@@ -47,14 +47,28 @@ const parseBranch = (value: unknown): PlannedBranch | undefined => {
   return { branch, tip, base, title, description, pullRequest, basePullRequest, checks: { state: checks.state, at: checks.at }, vmWork };
 };
 
-/** The send plan a value is, whatever its project and age; undefined when it is none. */
-const parsePlan = (value: unknown): SendPlan | undefined => {
-  if (!isObject(value) || value.version !== 1 || value.kind !== "send" || !Array.isArray(value.branches)) return undefined;
-  const { project, at, main } = value;
+/** SND-R10: the branch of a retitle's file; undefined when it lacks the pull request or the texts it replaces. */
+const parseRetitledBranch = (value: unknown): RetitledBranch | undefined => {
+  const branch = parseBranch(value);
+  if (!branch?.pullRequest || !isObject(value) || !isObject(value.replaces)) return undefined;
+  const { title, description } = value.replaces;
+  if (typeof title !== "string" || typeof description !== "string") return undefined;
+  return { ...branch, pullRequest: branch.pullRequest, replaces: { title, description } };
+};
+
+/** The plan a value is, whatever its project and age; undefined when it is none. */
+const parsePlan = (value: unknown): PreparedPlan | undefined => {
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.branches)) return undefined;
+  const { project, at, main, kind } = value;
   if (typeof project !== "string" || typeof at !== "string" || !UTC_TIME.test(at) || Number.isNaN(Date.parse(at)) || typeof main !== "string" || !isOid(main)) return undefined;
+  if (kind === "retitle") {
+    const only = value.branches.length === 1 ? parseRetitledBranch(value.branches[0]) : undefined;
+    return only && { version: 1, kind, project, at, main, branches: [only] };
+  }
+  if (kind !== "send") return undefined;
   const branches = value.branches.map(parseBranch).filter((branch) => branch !== undefined);
   const whole = branches.length > 0 && branches.length === value.branches.length && new Set(branches.map(({ branch }) => branch)).size === branches.length;
-  return whole ? { version: 1, kind: "send", project, at, main, branches } : undefined;
+  return whole ? { version: 1, kind, project, at, main, branches } : undefined;
 };
 
 /** What the text holds when it gives the digest; undefined otherwise, as for a text that is no JSON, or is nested too deep to be a plan. */
@@ -68,15 +82,17 @@ const sealedValue = (text: string, digest: string): Json | undefined => {
 };
 
 /**
- * SND-R7: the plan a file holds, when it may still be approved: its content gives its digest, it is a send of this
- * project that this version knows, and it is at most 30 minutes old. Otherwise why not. now: milliseconds since 1970.
+ * SND-R7: the plan a file holds, when it may still be approved: its content gives its digest, it is a send or a retitle
+ * of this project that this version knows, and it is at most 30 minutes old. Otherwise why not. now: milliseconds since
+ * 1970.
  */
-export const readSendPlan = (text: string, { digest, project, now }: { digest: string; project: string; now: number }): { plan: SendPlan } | { error: string } => {
+export const readSendPlan = (text: string, { digest, project, now }: { digest: string; project: string; now: number }): { plan: PreparedPlan } | { error: string } => {
   const value = sealedValue(text, digest);
   if (value === undefined) return { error: "the plan's content does not give its digest: nothing was sent; prepare it again" };
   const plan = parsePlan(value);
-  if (plan === undefined || plan.project !== project) return { error: `this is not a plan of a send of ${project} that this nbs can read: nothing was sent; prepare it again` };
-  const again = `nothing was sent; prepare it again: ${prepareAgain(project, plan.branches.map(({ branch }) => branch))}`;
+  if (plan === undefined || plan.project !== project) return { error: `this is not a plan of ${project} that this nbs can read: nothing was sent; prepare it again` };
+  const names = plan.branches.map(({ branch }) => branch);
+  const again = `nothing was sent; prepare it again: ${prepareAgain(project, plan.kind === "retitle" ? ["--retitle", ...names] : names)}`;
   const age = now - Date.parse(plan.at);
   if (age < 0) return { error: `the plan is dated ahead of this host's clock: ${again}` };
   // Rounded up: a plan refused is never said to be 30 min old.
@@ -84,8 +100,26 @@ export const readSendPlan = (text: string, { digest, project, now }: { digest: s
   return { plan };
 };
 
-const short = (commit: string | null): string => (commit === null ? "not known" : commit.slice(0, 7));
-const thenAndNow = (then: string, now: string): string => `(${then} then, ${now} now)`;
+/** A commit as a line about what moved names it. */
+export const short = (commit: string | null): string => (commit === null ? "not known" : commit.slice(0, 7));
+export const thenAndNow = (then: string, now: string): string => `(${then} then, ${now} now)`;
+
+const tipDifferences = ({ branch, tip }: PlannedBranch, now: string): string[] => (now === tip ? [] : [`${branch} moved since the plan ${thenAndNow(short(tip), short(now))}`]);
+
+/** What changed of the branch itself: its tip, its base, and the title and description its commits give. */
+export const entryDifferences = (planned: PlannedBranch, { commit, base, title, body }: PlanEntry): string[] => {
+  const { branch } = planned;
+  return [
+    ...tipDifferences(planned, commit),
+    ...(base === planned.base ? [] : [`${branch}'s base changed since the plan ${thenAndNow(planned.base, base)}`]),
+    ...(title === planned.title ? [] : [`${branch}'s title is now: ${shownValue(title)}`]),
+    ...(body === planned.description ? [] : [`${branch}'s description changed since the plan`]),
+  ];
+};
+
+/** What changed of the mailbox's main. now: null when the mailbox has none. */
+export const mainDifferences = (plan: PreparedPlan, now: string | null): string[] =>
+  now === plan.main ? [] : [`the mailbox's main moved since the plan ${thenAndNow(short(plan.main), short(now))}`];
 
 /**
  * What changed of a pull request the plan shows, or would have shown. held: where a head that moved may stand against
@@ -103,18 +137,13 @@ const pullRequestDifferences = (branch: string, then: DocumentBranch["pullReques
 const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pullRequests, checks, vmWork }: PresentState, inPlan: Set<string>): string[] => {
   const { branch } = planned;
   if (nothing.some(({ name }) => name === branch)) return [`${branch} is in main now`];
-  const tip = tips.get(branch);
-  const moved = tip === undefined || tip === planned.tip ? [] : [`${branch} moved since the plan ${thenAndNow(short(planned.tip), short(tip))}`];
   const entry = entries.find(({ name }) => name === branch);
   // A problem of the branch, which the run lists too, or a branch the mailbox no longer has.
-  if (!entry) return [...moved, `${branch} can't be sent as the plan says`];
+  if (!entry) return [...tipDifferences(planned, tips.get(branch) ?? planned.tip), `${branch} can't be sent as the plan says`];
   const checksNow = checks.get(branch)?.state ?? "none";
   const sameBase = entry.base === planned.base;
   return [
-    ...moved,
-    ...(sameBase ? [] : [`${branch}'s base changed since the plan ${thenAndNow(planned.base, entry.base)}`]),
-    ...(entry.title === planned.title ? [] : [`${branch}'s title is now: ${shownValue(entry.title)}`]),
-    ...(entry.body === planned.description ? [] : [`${branch}'s description changed since the plan`]),
+    ...entryDifferences(planned, entry),
     // FLW-R14: the timer pushes merges to open pull requests: fine while the approved commit holds them.
     ...pullRequestDifferences(branch, planned.pullRequest, pullRequests.get(branch), ["same", "behind"]),
     // PRM-D21: a base's pull request must hold the base's tip, or the new one would show commits that aren't the branch's.
@@ -127,7 +156,6 @@ const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pul
 /** SND-R7: everything that differs from what the plan showed, one line each; none: it may be sent. */
 export const planDifferences = (plan: SendPlan, present: PresentState): string[] => {
   const inPlan = new Set(plan.branches.map(({ branch }) => branch));
-  const main = present.main === plan.main ? [] : [`the mailbox's main moved since the plan ${thenAndNow(short(plan.main), short(present.main))}`];
   // A set: two branches built on the same base give the same line about it.
-  return [...new Set([...main, ...plan.branches.flatMap((planned) => branchDifferences(planned, present, inPlan))])];
+  return [...new Set([...mainDifferences(plan, present.main),...plan.branches.flatMap((planned) => branchDifferences(planned, present, inPlan))])];
 };

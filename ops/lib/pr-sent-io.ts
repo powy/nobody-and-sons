@@ -8,7 +8,7 @@ import { userStatePaths } from "./layout.mjs";
 import { reasonOf } from "./pr-problems-plan.ts";
 import { sendFolders } from "./pr-send-folders.ts";
 import { approvedAt, sentLine } from "./pr-sent-plan.ts";
-import type { SentRecord } from "./pr-sent-plan.ts";
+import type { LoggedAct } from "./pr-sent-plan.ts";
 import { userStateRefusal } from "./user-state.mjs";
 
 // The log is never cut: past this size a used plan is only said without its date.
@@ -35,17 +35,17 @@ const appendLine = (path: string, line: string): void => {
 };
 
 /**
- * SND-R11: what was sent, added to the project's log, dated now. Returns why it couldn't be, in one line, or null: the
- * send has happened, so this never throws.
+ * SND-R11: a send or a retitle, added to the project's log, dated now. Returns why it couldn't be, in one line, or null:
+ * the act has happened, so this never throws.
  */
-export const logSend = (config: object, project: string, { approved, branches, result }: Pick<SentRecord, "approved" | "branches" | "result">): string | null => {
+export const logSend = (config: object, project: string, act: LoggedAct): string | null => {
   const { log } = sendFolders(userStatePaths(config, process.env, homedir()).sent, project);
-  const unwritten = (why: string): string => `this send's line in the log ${log} can't be written: ${why}`;
+  const unwritten = (why: string): string => `this ${act.kind}'s line in the log ${log} can't be written: ${why}`;
   const refusal = userStateRefusal(config);
   if (refusal) return unwritten(refusal);
   try {
     mkdirSync(dirname(log), { recursive: true, mode: 0o700 });
-    appendLine(log, sentLine({ at: new Date().toISOString(), kind: "send", project, approved, branches, result }));
+    appendLine(log, sentLine({ at: new Date().toISOString(), project, ...act }));
     return null;
   } catch (error) {
     return unwritten(reasonOf(error));

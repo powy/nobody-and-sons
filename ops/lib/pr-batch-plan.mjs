@@ -64,11 +64,11 @@ export const batchOrder = (branches) => {
 
 // PRM-D20: the description shown under each branch's title, cut so the list stays one screen: 12 lines, each at most
 // 200 characters (review: one long line of the VM's must not fill the terminal).
-const DESCRIPTION_LINES = 12;
+export const DESCRIPTION_LINES = 12;
 const DESCRIPTION_WIDTH = 200;
 
 /** PRM-D20: a description as approval lines: indented, its first 12 lines, each cut, the rest counted; none without one. */
-const descriptionLines = (body) => {
+export const descriptionLines = (body) => {
   if (typeof body !== "string" || body.trim() === "") return [];
   const lines = body.replace(/\n+$/, "").split("\n");
   const rest = lines.length - DESCRIPTION_LINES;

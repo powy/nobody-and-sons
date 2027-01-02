@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
 import { runLimited } from "./limited-run.ts";
-import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, withoutCredentials } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ghEditWords,ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, withoutCredentials } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -82,6 +82,9 @@ export const freshStaging = (paths, { bundle, factoryUid }) => {
 /** A git command in the staging repo, hooks off (PRM-S3 reads its ancestry facts there; FLW-S7 pushes from it, `env`). */
 export const stagingGit = (staging, args, options) => inStaging(staging, args, options);
 
+/** Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first). */
+const ghRepoEnv = ({ owner, repo }) => (owner && repo ? { GH_REPO: `${owner}/${repo}` } : {});
+
 /**
  * The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails, or
  * gives no answer in timeoutMs (none: waits).
@@ -90,7 +93,7 @@ export const ghList = (config, project, gh, args, { repo, timeoutMs } = {}) => {
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
   if (repo && !declared.owner) return { error: `${project} has no GitHub owner in the host file: gh can't be pointed at ${repo}` };
   // PRM-D17: repo names another repo of the owner (the backup repo).
-  const env = declared.owner && (repo ?? declared.repo) ? { GH_REPO: `${declared.owner}/${repo ?? declared.repo}` } : {};
+  const env = ghRepoEnv({ owner: declared.owner, repo: repo ?? declared.repo });
   const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env, timeoutMs });
   if (listed.status !== 0) return { error: `gh pr list failed: ${failed(listed)}` };
   try {
@@ -306,8 +309,6 @@ export const sendBranch = (config, project, branch, { base = "main", gh, say, ti
   const pushed = run("git", pushWords(branch, commit).slice(1), { cwd: checkout, env: gitEnv, timeoutMs });
   // A push ended by its limit, or that couldn't be followed to its end, may still have gone through.
   if (pushed.status !== 0) return notPushed(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}${pushed.error ? "; look on GitHub whether the branch moved" : ""}`);
-  // Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first).
-  const ghEnv = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
   const listed = ghList(config, project, gh, ["--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"], { timeoutMs });
   if (listed.error) return pushedOnly(listed.error);
   const open = listed.prs;
@@ -319,8 +320,21 @@ export const sendBranch = (config, project, branch, { base = "main", gh, say, ti
   }
   const words = ghCreateWords(branch, title, base);
   say(`+ ${shellLine(words)}`);
-  const created = run(gh, words.slice(1), { cwd: checkout, input: body, env: ghEnv, timeoutMs });
+  const created = run(gh, words.slice(1), { cwd: checkout, input: body, env: ghRepoEnv(declared), timeoutMs });
   if (created.status !== 0) return pushedOnly(`gh pr create failed: ${failed(created)}`);
   say(created.stdout.trim());
   return { ok: true, pushed: true, pullRequest: createdNumber(created.stdout) };
+};
+
+/**
+ * SND-R10: the title and body of an open PR replaced, by its number. timeoutMs: the limit of the gh call (none: waits).
+ * Returns {ok, error?}.
+ */
+export const editPullRequest = (config, project, number, { title, body, gh, say, timeoutMs }) => {
+  const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
+  const words = ghEditWords(number, title);
+  say(`+ ${shellLine(words)}`);
+  const edited = run(gh, words.slice(1), { cwd: checkoutPath(config, project), input: body, env: ghRepoEnv(declared), timeoutMs });
+  // An edit ended by its limit, or that failed after GitHub took it, may still have gone through.
+  return edited.status === 0 ? { ok: true } : stop(`gh pr edit failed: ${failed(edited)}; look on GitHub whether pull request #${number} changed`);
 };

@@ -16,6 +16,7 @@ import { unprovenLines } from "./pr-checks-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import type { PrepareOptions } from "./pr-prepare-io.ts";
 import { problemLines, reasonOf } from "./pr-problems-plan.ts";
+import { approveRetitle } from "./pr-retitle-io.ts";
 import { planFileName } from "./pr-send-plan.ts";
 import type { PlannedBranch, SendPlan } from "./pr-send-plan.ts";
 import { sendFolders } from "./pr-send-folders.ts";
@@ -86,7 +87,8 @@ const presentRefusal = (project: string, plan: SendPlan, names: string[], read: 
 
 /**
  * SND-R7: the plan of this digest sent exactly as it is written, bases first, or refused, nothing sent, when it is
- * missing, used, too old or changed, when a check of a send finds a problem, or when anything it showed has moved.
+ * missing, used, too old or changed, when a check of a send finds a problem, or when anything it showed has moved. A
+ * retitle's plan is applied under the same rules (SND-R10).
  * digest: as the command line checked it, 64 hexadecimal characters. A dry run stops before the plan is moved.
  */
 export const runApprove = (config: object, project: string, digest: string, { dryRun, bundle, factoryUid, gh, sync, say: sayRaw, timeoutMs = COMMAND_LIMIT_MS }: PrepareOptions): Result => {
@@ -103,6 +105,7 @@ export const runApprove = (config: object, project: string, digest: string, { dr
 
   const stopped = syncFirst(config, project, { dryRun, sync, say, promptless: true, timeoutMs });
   if (stopped) return stop(stopped);
+  if (plan.kind === "retitle") return approveRetitle(config, project, plan, { digest, claim: () => claimPlan(folders, digest), dryRun, bundle, factoryUid, gh, say, timeoutMs });
   const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, names, { bundle, factoryUid, gh, timeoutMs }));
   if (read.error !== undefined) return stop(read.error);
   const moved = presentRefusal(project, plan, names, read);

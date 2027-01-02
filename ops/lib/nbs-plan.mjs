@@ -69,7 +69,8 @@ export const parseCommandLine = (args) => {
   const [builders, ...afterBuilders] = takesBuilders ? afterFolder : [undefined, ...afterFolder];
   // FLW-R7: nbs correct's task id, after the project.
   const [taskId, ...afterTaskId] = spec.taskId ? afterBuilders : [undefined, ...afterBuilders];
-  const extra = spec.branches && !syncing ? [] : afterTaskId;
+  // SND-R10: nbs pr --retitle takes one branch, never a batch.
+  const extra = spec.branches && !syncing && !values.retitle ? [] : afterTaskId;
   const named = [command, action].filter(Boolean).join(" ");
   const context = { command, action, named, values, target, branch, folder, builders, taskId, extra, syncing };
   const onlyNew = Boolean(values.new);
@@ -101,6 +102,7 @@ export const parseCommandLine = (args) => {
     ...(values.ready ? { ready: true } : {}),
     ...(values.prepare ? { prepare: true } : {}),
     ...(values.approve === undefined ? {} : { approve: values.approve }),
+    ...(values.retitle ? { retitle: true } : {}),
     ...(spec.taskId ? { taskId, file: values.file ?? null } : {}),
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),

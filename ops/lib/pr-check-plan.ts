@@ -74,7 +74,8 @@ export const checkedBranches = ({ names, problems, entries, bases, nothing, tips
   return branches.map((branch) => ({ ...branch, notReady: reasons.get(branch.branch) ?? [] }));
 };
 
-const PLACES: Record<HeadPlace, string> = {
+/** Each place of a pull request's head, in words. */
+export const PLACES: Record<HeadPlace, string> = {
   same: "at the mailbox's tip",
   behind: "behind the mailbox's tip",
   ahead: "with commits the mailbox's branch lacks",
