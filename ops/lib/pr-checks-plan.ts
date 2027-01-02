@@ -62,7 +62,8 @@ const duration = (seconds: number): string => {
   return hours ? amount(hours, "h", minutes % 60, "min") : `${minutes} min`;
 };
 
-const recordAge = (age: number | null): string => {
+/** SND-R3: a record's age in words; null: its time isn't known. */
+export const recordAge =(age: number | null): string => {
   if (age === null) return "time unknown";
   return age < 0 ? "dated ahead of this host's clock" : `${duration(age)} ago`;
 };

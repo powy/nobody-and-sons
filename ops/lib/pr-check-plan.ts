@@ -10,7 +10,8 @@ import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { notReadyReasons } from "./pr-ready-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
-import type { DocumentSuite } from "./pr-suite-plan.ts";
+import { documentSuite, suiteText } from "./pr-suite-plan.ts";
+import type { BranchSuite, DocumentSuite } from "./pr-suite-plan.ts";
 import { unreadTasksLines } from "./pr-vm-work-plan.ts";
 import type { VmWork, VmWorkFacts } from "./pr-vm-work-plan.ts";
 import { oneLine } from "./review-report-plan.mjs";
@@ -53,6 +54,8 @@ export type CheckedBranch = {
   pullRequest: OpenPullRequest | null;
   problems: Problem[];
   checks: BranchChecks | null;
+  /** SND-R3: null as checks, or when the project names no suite, or its loop doesn't know it */
+  suite: BranchSuite | null;
   /** SND-R9: the work its VM still has on it; empty without any */
   vmWork: VmWork[];
   /** SND-R13: why it can't be merged after the branches before it; null: it can, or wasn't tried */
@@ -63,7 +66,7 @@ export type CheckedBranch = {
 };
 
 /** SND-R2: the facts of a batch, branch by branch, in the order of the names. */
-export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks, vmWork, unmergeable }: BatchFacts): CheckedBranch[] => {
+export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks, suites, vmWork, unmergeable }: BatchFacts): CheckedBranch[] => {
   const branches = names.map((branch) => ({
     branch,
     tip: tips.get(branch) ?? null,
@@ -72,6 +75,7 @@ export const checkedBranches = ({ names, problems, entries, bases, nothing, tips
     pullRequest: pullRequests.get(branch) ?? null,
     problems: problems.filter((found) => found.branch === branch),
     checks: checks.get(branch) ?? null,
+    suite: suites?.get(branch) ?? null,
     vmWork: vmWork.get(branch) ?? [],
     unmergeable: unmergeable?.get(branch) ?? null,
     inMain: nothing.some(({ name }) => name === branch),
@@ -98,11 +102,11 @@ const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
 };
 
 const linesOf = (checked: CheckedBranch): string[] => {
-  const { pullRequest, checks, notReady, unmergeable } = checked;
+  const { pullRequest, checks, suite, notReady, unmergeable } = checked;
   const typeNote = checked.title === null ? null : titleTypeNote(checked.branch, checked.title);
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(unmergeable ? [`  ${conflictText(unmergeable)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(suite ? [`  suite: ${suiteText(suite)}`] : []),...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(unmergeable ? [`  ${conflictText(unmergeable)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
 };
 
 /** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
@@ -120,9 +124,9 @@ const countLines = (branches: CheckedBranch[]): string[] => {
 
 /**
  * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its title's
- * type when it isn't the branch's (SND-R8), its pull request, its problems, its checks, the work in its VM (SND-R9), what
- * it conflicts with (SND-R13), and whether it is ready or why not; then the count. tasksUnread: some task files of the
- * copy weren't read; mergesSkipped: why no conflict was looked for.
+ * type when it isn't the branch's (SND-R8), its pull request, its problems, its checks, its suite when the project has
+ * one, the work in its VM (SND-R9), what it conflicts with (SND-R13), and whether it is ready or why not; then the count.
+ * tasksUnread: some task files of the copy weren't read; mergesSkipped: why no conflict was looked for.
  */
 export const checkLines = (branches: CheckedBranch[], copyAge: number | null, { tasksUnread, mergesSkipped }: Pick<BatchFacts, "tasksUnread" | "mergesSkipped"> = {}): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
@@ -161,7 +165,7 @@ export const documentPullRequest = (pullRequest: OpenPullRequest | null | undefi
 /** A branch's checks, given the same way; none without a record. */
 export const documentChecks = (checks: BranchChecks | null | undefined): DocumentBranch["checks"] => ({ state: checks?.state ?? "none", at: checks?.at ?? null });
 
-const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, notReady, unmergeable, pullRequest }: CheckedBranch): DocumentBranch => ({
+const documentBranch = ({ branch, tip, base, title, problems, checks, suite, vmWork, notReady, unmergeable, pullRequest }: CheckedBranch): DocumentBranch => ({
   // The names and the title as they are, never cut: the reader finds a branch by its name, and JSON escapes them.
   branch,
   tip,
@@ -169,6 +173,7 @@ const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, no
   title,
   problems: problems.map(problemLine),
   checks: documentChecks(checks),
+  ...documentSuite(suite),
   vmWork: vmWork.map(({ text }) => text),
   ready: !notReady.length,
   notReady,

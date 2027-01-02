@@ -18,6 +18,7 @@ import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHe
 import { stop } from "./pr-result.ts";
 import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
+import { unsuitedLines } from "./pr-suite-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
@@ -223,7 +224,7 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
  * not known), nothing (those already in main), names, main (the mailbox's commit, null without one), tips (name → the
  * mailbox's commit), pullRequests (name → its open PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless judging), checks (each branch to
- * send → what its checks record proves), copyAge, vmWork (each branch to send → the work its VM still has on it)
+ * send → what its checks record proves), suites (the same of its suite; absent without one: SND-D21), copyAge, vmWork (each branch to send → the work its VM still has on it)
  * and tasksUnread (some task files weren't read) (SND-R3, SND-R9: information, never a problem), and, when judging,
  * what readMerges gives}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name
  * (SND-R2).
@@ -447,7 +448,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     return { ok: true };
   }
   const sending = entries.map(({ name }) => name);
-  const notes = [...unprovenLines(sending, read), ...vmWorkLines(sending, read), ...conflictNotes(sending, read)];
+  const notes = [...unprovenLines(sending, read), ...unsuitedLines(sending, read), ...vmWorkLines(sending, read), ...conflictNotes(sending, read)];
   const listed = [...entries, ...nothing];
   if (prepare) return prepare({ entries, lines: sendLines(project, listed, notes), read });
   return sendApproved(config, project, entries, approvalLines(project, listed, notes), { gh, confirm, say });
