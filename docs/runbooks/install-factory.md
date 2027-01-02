@@ -78,6 +78,7 @@ The interface runs as your own service, installed by the last step of `nbs facto
 - **The first time, stop the `nbs ui` left in a terminal:** it holds the port, and the step says so.
 - **SSH:** the service doesn't have your ssh-agent. With a key held only there, `start` and `stop` from the page can't reach the VMs: run them in a terminal, or use `nbs ui --foreground --port <n>`.
 - **After a `git pull` or a change of the host file**, `nbs factory update` restarts it, never while a command of the page runs: the step then says to run it again.
+- **From your phone:** off until you turn it on, [remote-interface.md](remote-interface.md).
 
 Once the VM has pushed branches, `node ops/nbs.mjs pr <name> --check` lists the ones not in `main`, each with its base, title, pull request, problems and what its checks record proves for its tip, as the last hourly copy brought it (SND-R2, SND-R3). It sends nothing, asks nothing and needs no terminal, so a script can run it: it exits 0 when no branch has a problem, 1 otherwise. With `--json` the same facts are one JSON document on standard output, and every other line goes to standard error (SND-R4; its fields are under Contracts in `docs/specs/SND-send-without-typing.md`); when the whole run stops, standard output is empty. Its first run on a host is also the check that the wrapper runs without a password: the line `+ sudo -n -u factory /opt/nbs/bin/nbs-bundle-branches <name>` must not be followed by `a password is required`.
 

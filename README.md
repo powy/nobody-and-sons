@@ -46,6 +46,7 @@ Run from this checkout, on the host (`alias nbs="node <checkout>/ops/nbs.mjs"`).
 | `nbs ui pair [--actions] [--name <text>]` | Prints a one-time code that lets one device, such as a phone, into that page from the tailnet, to read, or to act with `--actions` (needs `ui.remote` in the host's file) |
 | `nbs ui devices` | Lists the paired devices: name, login, rights, paired on, last seen. One not seen for 90 days is no longer paired |
 | `nbs ui unpair <name>` | Removes a paired device: the page refuses it from its next request |
+| `nbs ui serve [--off]` | Lets Tailscale Serve bring the tailnet to that page, or stops it with `--off`; `--dry-run` prints what it would run ([remote-interface.md](docs/runbooks/remote-interface.md)) |
 
 The scripts behind them are in [ops/](ops/); each has its own `--dry-run`. Installing on a new machine: [docs/runbooks/install-factory.md](docs/runbooks/install-factory.md). Building the base image by hand: [docs/runbooks/base-image.md](docs/runbooks/base-image.md).
 

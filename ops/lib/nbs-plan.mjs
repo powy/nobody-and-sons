@@ -111,6 +111,7 @@ export const parseCommandLine = (args) => {
     ...(port ? { port } : {}),
     ...(spec.port ? { foreground: Boolean(values.foreground) } : {}),
     ...(command === "ui" && action === "pair" ? { actions: Boolean(values.actions), deviceName: values.name === undefined ? null : parseDeviceName(values.name) } : {}),
+    ...(command === "ui" && action === "serve" ? { off: Boolean(values.off) } : {}),
     ...(command === "report" ? { since: values.since ?? null, json: Boolean(values.json) } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
