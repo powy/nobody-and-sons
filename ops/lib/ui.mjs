@@ -123,13 +123,15 @@ export const page = (title, body) => `${pageHead(title)}${body}</body></html>`;
  * null for a browser that can only read.
  * @typedef {string | ((form: {action?: string, target?: string, real?: string}) => string) | null} FormToken
  */
+/** The token one form carries. */
+export const tokenOfForm = (formToken, form) => (typeof formToken === "function" ? formToken(form) : formToken);
 
 // UI-R4, UI-R6: one button: a POST form to /run carrying the form token. What the click runs, a dry run
 // first (UI-R7) or prepare review for real (PRV-D10), is the action's own (ui-actions.mjs): the form never says it.
 const actionForm = (formToken, action, label, target) =>
   [
     '<form method="post" action="/run">',
-    `<input type="hidden" name="token" value="${escapeHtml(formToken)}">`,
+    `<input type="hidden" name="token" value="${escapeHtml(tokenOfForm(formToken, { action, target }))}">`,
     `<input type="hidden" name="action" value="${escapeHtml(action)}">`,
     target === undefined ? "" : `<input type="hidden" name="target" value="${escapeHtml(target)}">`,
     `<button>${escapeHtml(label)}</button>`,
@@ -139,7 +141,7 @@ const actionForm = (formToken, action, label, target) =>
 const initForm = (formToken) =>
   [
     '<form method="post" action="/run">',
-    `<input type="hidden" name="token" value="${escapeHtml(formToken)}">`,
+    `<input type="hidden" name="token" value="${escapeHtml(tokenOfForm(formToken, { action: "project-init" }))}">`,
     '<input type="hidden" name="action" value="project-init">',
     '<label>GitHub address <input name="target" placeholder="owner/repo" required></label> ',
     "<button>project init (dry run)</button>",
