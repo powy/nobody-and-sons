@@ -170,7 +170,7 @@ Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the
 | RMT-S6 | A paired device of an allowed login reads every page through the tailnet address | RMT-R4, RMT-R6 (last seen), RMT-R11, RMT-R12 | Usable alone: GET only; off without `ui.remote` | branch `feat/ui-remote-read` | [S6](../reports/RMT/S6_2027-01-01-2233Z_none_ui-remote-read.md) | reviewed |
 | RMT-S7 | The user manages the paired devices from the terminal | RMT-R6 | Usable alone, after S6 | branch `feat/ui-devices` | [S7](../reports/RMT/S7_2027-01-01-2331Z_none_ui-devices.md) | reviewed |
 | RMT-S8 | A device paired with `--actions` runs the interface's actions from the phone | RMT-R7 | Usable alone, after S6; a `read` device is unchanged | branch `feat/ui-remote-actions` | [S8](../reports/RMT/S8_2027-01-02-0612Z_none_ui-remote-actions.md) | reviewed |
-| RMT-S9 | Every act made from a remote device is written to a log shown on its own page | RMT-R8 | Usable alone, after S8 | | none | todo |
+| RMT-S9 | Every act made from a remote device is written to a log shown on its own page | RMT-R8 | Usable alone, after S8 | branch `feat/ui-audit` | [S9](../reports/RMT/S9_2027-01-02-0648Z_none_ui-audit.md) | reviewed |
 | RMT-S10 | `nbs ui serve` sets up Tailscale Serve for the interface, or prints the lines only the user can run | RMT-R3, RMT-R13 | Usable alone: it changes nothing until the user runs it | | none | todo |
 | RMT-S11 | The interface installs on the phone's home screen | RMT-R10 | Usable alone, after S6 | | none | todo |
 | RMT-S12 | Review of the whole feature, with the fixes it calls for | RMT-R1 to RMT-R13 | Fixes only | | none | todo |
