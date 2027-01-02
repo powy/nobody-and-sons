@@ -69,8 +69,10 @@ const mergeBranch = (git: Git, commits: Commits, before: Merged, branch: string,
  * merged above the last ready one is dropped then: a base already sent waits for the others' turn (SND-Q10).
  */
 const mergeStack = (git: Git, commits: Commits, ready: Set<string>, before: Merged, stack: string[]): Merged => {
-  if (stack.some((branch) => before.unmergeable.has(branch))) return before;
-  const pending = stack.filter((branch) => !before.merged.includes(branch));
+  const failed = stack.findIndex((branch) => before.unmergeable.has(branch));
+  // What is under it is still merged, in the others' turn: a base already sent may be in no other stack.
+  if (failed !== -1 && ready.has(stack.at(-1) ?? "")) return before;
+  const pending = (failed === -1 ? stack : stack.slice(0, failed)).filter((branch) => !before.merged.includes(branch));
   const top = pending.at(-1);
   if (top === undefined) return before;
   const whole = mergeBranch(git, commits, before, top, pending.slice(0, -1));
