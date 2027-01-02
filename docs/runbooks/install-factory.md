@@ -180,6 +180,14 @@ node ops/nbs.mjs director prove-builders <name> 2             # asks the directo
 
 Changing `fullCheckCommand` voids the proof, and so does a full check that fails beside another and then passes alone: the log and `status.json` say it, and one builder runs until a new proof.
 
+### The big tests, in their queue
+A project whose GitHub runs more than its full check can have the director run that too, before its branches are sent (CHK-D10). Set in the project's `~/director/<project>/settings.json`:
+- `"suiteCommand"`: the command of the big tests, those that need much memory, an emulator or fixed ports, and whatever else GitHub runs on a pull request. They never run two at a time, so they come out of `fullCheckCommand`. It exits 75 when the environment failed, and removes the images and volumes it makes, as above. It always runs as a Compose project of its own: remove a fixed `name:` from the Compose file first, here too.
+- `"suiteWhen"`: `"stack"` (the default: once per stack, on its top), `"branch"` (every branch), `"idle"` (once per stack, only when no task can start) or `"asked"` (never by itself).
+- `"suiteHours"`: the longest a run may take, its second run included (2 by default). Tasks wait for it, unless the proof below says otherwise.
+
+`status.json` says under `suite` what runs and since when, what waits, and the branches that failed, with the log. To let the big tests run while sessions work, prove the builders again once `suiteCommand` is set (`director prove-builders`, above): the proof then runs them beside the full checks. With one builder, a proof of 2 is enough.
+
 ### Files of the kit left in a checkout
 `provision-vm` never puts the project kit into the checkout (VM-R19): the agents' instructions are at the user level in the VM. A VM provisioned before 2026-12-15 may still hold the kit's files, uncommitted, in its checkout, and the loop starts nothing until they are dealt with ("uncommitted changes in … nothing starts"): delete them in the VM (`git status --porcelain` lists them as untracked), or adopt them in the project by its own PR.
 
