@@ -265,6 +265,36 @@ test("SND-R8: a kit report whose title has another type than the branch gives th
   assert.equal(create.args[create.args.indexOf("--title") + 1], "fix(cart): keep the items");
 });
 
+test("PRM-D20: of several reports only the newest kit report is read, and gives the title and the description", () => {
+  const p = fresh();
+  const report = (title, context) => `# ${title}\n\n## Context\n${context}\n`;
+  const newest = "docs/reports/2026-12-12-1015Z_none_cart.md";
+  mkdirSync(join(p.seed, "docs/reports"), { recursive: true });
+  writeFileSync(join(p.seed, "docs/reports/2026-12-11-0900Z_none_cart.md"), report("feat(cart): the older one", "Older."));
+  writeFileSync(join(p.seed, newest), report("feat(cart): the newest one", "Newest."));
+  writeFileSync(join(p.seed, "docs/reports/notes.md"), "# Notes\n");
+  git(p.seed, "add", ".");
+  git(p.seed, "commit", "-q", "-m", "docs(cart): the reports");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const [bin, commands] = [join(p.tools, "bin"), join(p.tools, "git-commands")];
+  mkdirSync(bin);
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> '${commands}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    const result = runPr(config, p.project, "feat/cart", p.options);
+    assert.equal(result.ok, true, result.error);
+  } finally {
+    process.env.PATH = path;
+  }
+  const [create] = creates(p);
+  assert.equal(create.args[create.args.indexOf("--title") + 1], "feat(cart): the newest one");
+  assert.match(create.stdin, /^Newest\.\n/);
+  const read = readFileSync(commands, "utf8").split("\n").filter((line) => / show .*:docs\/reports\//.test(line));
+  assert.deepEqual(read.map((line) => line.split(":").at(-1)), [newest]);
+});
+
 test("SND-R8: a kit report's title past GitHub's limit stops before GitHub, whatever its type", () => {
   const p = fresh();
   withKitReport(p, `fix(cart): ${"x".repeat(300)}`);

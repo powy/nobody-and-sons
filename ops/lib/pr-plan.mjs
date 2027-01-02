@@ -153,8 +153,10 @@ const kitDescription = (report) => {
 export const prBody = ({ reports, commits }) => {
   const kit = kitReportOf(reports);
   if (kit) return kitDescription(kit);
-  return reports.length === 1
-    ? reports[0].text
+  const used = usedReport(reports.map(({ path }) => path));
+  const only = reports.find(({ path }) => path === used);
+  return only
+    ? only.text
     : commits
         .filter((commit) => !commit.merge)
         .map((commit) => `- ${commit.subject}\n`)
