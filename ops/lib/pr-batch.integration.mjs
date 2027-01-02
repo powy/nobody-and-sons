@@ -54,7 +54,7 @@ const fs = require("fs");
 const args = process.argv.slice(2);
 let stdin = "";
 try { stdin = args.includes("--body-file") ? fs.readFileSync(0, "utf8") : ""; } catch {}
-fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ args, stdin, cwd: process.cwd() }) + "\\n");
+fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ args, stdin, cwd: process.cwd(), repo: process.env.GH_REPO }) + "\\n");
 if (args[0] === "pr" && args[1] === "list") {
   // As gh: --state open (the default), merged, closed or all; --head <branch>.
   const all = fs.existsSync(${JSON.stringify(join(dir, "prs.json"))}) ? JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, "prs.json"))}, "utf8")) : [];
@@ -2052,4 +2052,28 @@ test("SND-R7: nbs pr --approve itself, without a terminal: no password prompt, t
   assert.equal(again.status, 1);
   assert.match(again.stderr, /^Cannot continue: this plan was used on /);
   assert.equal(nbs("pr", p.project, "--approve", "../x").status, 2);
+});
+
+test("SND-R10: nbs pr --retitle itself: without a terminal nothing is edited, but its plan can be prepared, then approved by its digest", () => {
+  const p = fresh();
+  const nbs = nbsOn(p);
+  plansOf(p);
+  prsOnGitHub(p, [{ number: 5, url: "https://example.invalid/pr/5", headRefName: "feat/cart", baseRefName: "main", headRefOid: tipOf(p, "feat/cart"), headRepositoryOwner: { login: "me" }, title: "feat(cart): old words", body: "Old." }]);
+  const edits = () => calls(p.tools).filter(({ args }) => args[1] === "edit");
+  const unasked = nbs("pr", p.project, "--retitle", "feat/cart");
+  assert.equal(unasked.status, 1);
+  assert.match(unasked.stderr, /not approved: nothing was edited/);
+  rmSync(join(p.tools, "sudo-calls"));
+  const prepare = nbs("pr", p.project, "--retitle", "feat/cart", "--prepare");
+  assert.equal(prepare.status, 0, prepare.stderr);
+  assert.ok(prepare.stdout.startsWith(`nbs pr ${p.project} --retitle feat/cart --prepare (`), prepare.stdout);
+  assert.equal(edits().length, 0);
+  const digest = /\ndigest: ([0-9a-f]{64})\n$/.exec(prepare.stdout)[1];
+  const done = nbs("pr", p.project, "--approve", digest);
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(edits().map(({ args, repo }) => [...args.slice(0, 3), repo]), [["pr", "edit", "5", "me/shop"]]);
+  assert.ok(readFileSync(join(p.tools, "sudo-calls"), "utf8").trim().split("\n").every((words) => words.startsWith("-n -u factory ")), "no password prompt");
+  const missing = nbs("pr", p.project, "--retitle", "feat/nothere");
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /^Cannot continue: the mailbox has no branch feat\/nothere/);
 });

@@ -8,10 +8,16 @@ export type SentBranch = { branch: string; tip: string; base: string; pullReques
 /** sent: all of them; partial: a failure half-way; failed: nothing is known to have reached GitHub. */
 export type SendResult = "sent" | "partial" | "failed";
 
-/** One line of sent.jsonl. at: ISO 8601, UTC; approved: "terminal", or the digest of the plan. */
-export type SentRecord = { at: string; kind: "send"; project: string; approved: string; branches: readonly SentBranch[]; result: SendResult };
+/**
+ * What is logged of a send or a retitle. approved: "terminal", or the digest of the plan; edited: a retitle whose texts
+ * reached GitHub (SND-R10), its branch's tip the commit they were read at.
+ */
+export type LoggedAct = { approved: string; branches: readonly SentBranch[] } & ({ kind: "send"; result: SendResult } | { kind: "retitle"; result: "edited" | "failed" });
 
-/** SND-R11: a send's record as its line of sent.jsonl, its newline included. */
+/** One line of sent.jsonl. at: ISO 8601, UTC. */
+export type SentRecord = { at: string; project: string } & LoggedAct;
+
+/** SND-R11: an act's record as its line of sent.jsonl, its newline included. */
 export const sentLine = (record: SentRecord): string => `${JSON.stringify(record)}\n`;
 
 /** SND-R11: the result of a send. ok: it went to its end; reached: the branches whose commit is on GitHub. */

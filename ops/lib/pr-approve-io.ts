@@ -1,13 +1,14 @@
-// nbs pr <project> --approve <digest> (spec docs/specs/SND-send-without-typing.md, SND-R7, SND-R12, SND-D1), run as the
-// user: the plan --prepare wrote, compared with the present state after every check of a send, then sent as it is
-// written, once. It asks nothing and never waits for anybody: no prompt, a time limit on each command.
+// nbs pr <project> --approve <digest> (spec docs/specs/SND-send-without-typing.md, SND-R7, SND-R10, SND-R12, SND-D1), run
+// as the user: the plan --prepare wrote, compared with the present state after every check of a send, then sent as it is
+// written, once; a retitle's plan goes to pr-retitle-io.ts. It asks nothing and never waits for anybody: no prompt, a
+// time limit on each command.
 import { existsSync, lstatSync, mkdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readPlainFile } from "./host.mjs";
 import { checkoutPath, userStatePaths } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
-import { planDifferences, prepareAgain, readSendPlan } from "./pr-approve-plan.ts";
+import { NOTHING_DONE, planDifferences, prepareAgain, readSendPlan } from "./pr-approve-plan.ts";
 import type { PresentState } from "./pr-approve-plan.ts";
 import { readBatch, sendEntries, sendRefusal, syncFirst, underSyncLock } from "./pr-batch-io.mjs";
 import { sendLines } from "./pr-batch-plan.mjs";
@@ -16,8 +17,11 @@ import { unprovenLines } from "./pr-checks-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import type { PrepareOptions } from "./pr-prepare-io.ts";
 import { problemLines, reasonOf } from "./pr-problems-plan.ts";
+import { stop } from "./pr-result.ts";
+import type { Result } from "./pr-result.ts";
+import { approveRetitle } from "./pr-retitle-io.ts";
 import { planFileName } from "./pr-send-plan.ts";
-import type { PlannedBranch, SendPlan } from "./pr-send-plan.ts";
+import type { PlannedBranch, PreparedPlan, SendPlan } from "./pr-send-plan.ts";
 import { sendFolders } from "./pr-send-folders.ts";
 import type { SendFolders } from "./pr-send-folders.ts";
 import { sentAt } from "./pr-sent-io.ts";
@@ -25,13 +29,10 @@ import { promptlessEnvFor } from "./pr-sync-io.mjs";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
 import { userStateRefusal } from "./user-state.mjs";
 
-type Result = { ok: boolean; error?: string };
 type ReadFacts = BatchFacts & PresentState & { error?: undefined };
 
 // A plan holds each description whole, at most 65,000 characters: this leaves room for hundreds of branches.
 const PLAN_MAX = 32 * 1024 * 1024;
-
-const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
 
 /** SND-R7: what a used plan is answered, dated by its line in the log. at: null without one (a send interrupted, or not logged). */
 const usedRefusal = (at: string | null): string => `this plan was used${at === null ? "" : ` on ${at.slice(0, 10)} at ${at.slice(11, 16)} UTC`}: a plan is used once; prepare another`;
@@ -50,14 +51,14 @@ const readPlanText = ({ plans, sent, log }: SendFolders, project: string, digest
  * SND-R7: the plan moved to sent/, which makes it used: of two runs, only the one whose rename succeeds sends. Returns
  * why this one may not, or null.
  */
-const claimPlan = ({ plans, sent, log }: SendFolders, digest: string): string | null => {
+const claimPlan = ({ plans, sent, log }: SendFolders, digest: string, kind: PreparedPlan["kind"]): string | null => {
   const used = join(sent, planFileName(digest));
   try {
     mkdirSync(sent, { recursive: true, mode: 0o700 });
     renameSync(join(plans, planFileName(digest)), used);
     return null;
   } catch (error) {
-    return existsSync(used) ? usedRefusal(sentAt(log, digest)) : `the plan can't be moved to ${sent}: ${reasonOf(error)}: nothing was sent`;
+    return existsSync(used) ? usedRefusal(sentAt(log, digest)) : `the plan can't be moved to ${sent}: ${reasonOf(error)}: ${NOTHING_DONE[kind]}`;
   }
 };
 
@@ -86,7 +87,8 @@ const presentRefusal = (project: string, plan: SendPlan, names: string[], read: 
 
 /**
  * SND-R7: the plan of this digest sent exactly as it is written, bases first, or refused, nothing sent, when it is
- * missing, used, too old or changed, when a check of a send finds a problem, or when anything it showed has moved.
+ * missing, used, too old or changed, when a check of a send finds a problem, or when anything it showed has moved. A
+ * retitle's plan is applied under the same rules (SND-R10).
  * digest: as the command line checked it, 64 hexadecimal characters. A dry run stops before the plan is moved.
  */
 export const runApprove = (config: object, project: string, digest: string, { dryRun, bundle, factoryUid, gh, sync, say: sayRaw, timeoutMs = COMMAND_LIMIT_MS }: PrepareOptions): Result => {
@@ -103,6 +105,7 @@ export const runApprove = (config: object, project: string, digest: string, { dr
 
   const stopped = syncFirst(config, project, { dryRun, sync, say, promptless: true, timeoutMs });
   if (stopped) return stop(stopped);
+  if (plan.kind === "retitle") return approveRetitle(config, project, plan, { digest, claim: () => claimPlan(folders, digest, plan.kind), dryRun, bundle, factoryUid, gh, say, timeoutMs });
   const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, names, { bundle, factoryUid, gh, timeoutMs }));
   if (read.error !== undefined) return stop(read.error);
   const moved = presentRefusal(project, plan, names, read);
@@ -114,7 +117,7 @@ export const runApprove = (config: object, project: string, digest: string, { dr
     [...lines, `a run without --dry-run moves the plan to ${folders.sent}, then sends these`].forEach(say);
     return { ok: true };
   }
-  const notClaimed = claimPlan(folders, digest);
+  const notClaimed = claimPlan(folders, digest, plan.kind);
   if (notClaimed) return stop(notClaimed);
   lines.forEach(say);
   const { failure, ...done } = sendEntries(config, project, entries, { approved: digest, gh, say, gitEnv: promptlessEnvFor(checkoutPath(config, project)), timeoutMs });

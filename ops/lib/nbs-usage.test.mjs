@@ -22,6 +22,7 @@ const EXPECTED_USAGE = [
   "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, a base that is main, ready too or in an open PR",
   "  pr <project> <branch>...|--ready --prepare  the plan of that send, its problems checked, written under its digest: sends nothing, asks nothing, needs no terminal",
   "  pr <project> --approve <digest>          that plan sent as it was shown, once, if nothing moved since and it is at most 30 minutes old: asks nothing, needs no terminal",
+  "  pr <project> --retitle <branch> [--prepare]  the title and description of its open PR shown beside those its report gives now, then replaced, after one approval: pushes no commit (--prepare: the plan of it, for --approve)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
   "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
@@ -100,6 +101,14 @@ const REFUSALS = [
   [["pr", "shop", "--approve", DIGEST, "feat/x"], "nbs pr <project> --approve takes no branch (the plan names them)"],
   ...["check", "ready", "sync", "prepare"].map((form) => [["pr", "shop", "--approve", DIGEST, `--${form}`], `--approve and --${form} can't go together`]),
   [["pr", "shop", "--approve", DIGEST, "--json"], JSON_ONLY],
+  [["start", "shop", "--retitle"], "--retitle is only for nbs pr"],
+  [["pr", "--retitle"], "nbs pr expects a project name"],
+  [["pr", "shop", "--retitle"], "nbs pr <project> --retitle expects one branch (<type>/<slug>)"],
+  [["pr", "shop", "--retitle", "--prepare"], "nbs pr <project> --retitle expects one branch (<type>/<slug>)"],
+  [["pr", "shop", "--retitle", "feat/x", "fix/y"], "nbs pr <project> --retitle expects one branch (<type>/<slug>)"],
+  ...["check", "ready", "sync"].map((form) => [["pr", "shop", "--retitle", "feat/x", `--${form}`], `--retitle and --${form} can't go together`]),
+  [["pr", "shop", "--approve", DIGEST, "--retitle"], "--approve and --retitle can't go together"],
+  [["pr", "shop", "--retitle", "feat/x", "--json"], JSON_ONLY],
   [["correct", "shop"], "nbs correct expects a task id after the project"],
   [["correct", "shop", "Bad_Id"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
   [["correct", "shop", "t1", "--file", "f", "extra"], "unexpected argument: extra"],
@@ -187,6 +196,13 @@ test("SND-R7: nbs pr --approve takes a plan's digest and no branch, and has a dr
   assert.deepEqual([parsed("--approve", DIGEST).ok, parsed("--approve", DIGEST).approve, parsed("--approve", DIGEST).dryRun], [true, DIGEST, false]);
   assert.deepEqual([parsed("--approve", DIGEST, "--dry-run").approve, parsed("--approve", DIGEST, "--dry-run").dryRun], [DIGEST, true]);
   assert.equal("approve" in parsed("feat/a"), false);
+});
+
+test("SND-R10: nbs pr --retitle takes one branch, with --prepare or --dry-run", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", ...args]);
+  assert.deepEqual([parsed("--retitle", "feat/a").retitle, parsed("--retitle", "feat/a").branch, parsed("feat/a", "--retitle").branch], [true, "feat/a", "feat/a"]);
+  assert.deepEqual([parsed("--retitle", "feat/a", "--prepare", "--dry-run").prepare, parsed("--retitle", "feat/a", "--dry-run").dryRun], [true, true]);
+  assert.equal("retitle" in parsed("feat/a"), false);
 });
 
 test("REV-S5: a refusal under the old name keeps it", () => {

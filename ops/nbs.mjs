@@ -50,8 +50,9 @@ import { printable } from "./lib/pr-plan.mjs";
 import { runApprove } from "./lib/pr-approve-io.ts";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { runCheck } from "./lib/pr-check-io.ts";
-import { runPrepare } from "./lib/pr-prepare-io.ts";
+import { runPrepare, runPrepareRetitle } from "./lib/pr-prepare-io.ts";
 import { runReady } from "./lib/pr-ready-io.ts";
+import { runRetitle } from "./lib/pr-retitle-io.ts";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
@@ -412,6 +413,7 @@ const main = async () => {
     if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
     if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
     if (commandLine.approve) return approveSendWork(loaded.config, found.project.name, commandLine.approve, dryRun);
+    if (commandLine.retitle) return retitleWork(loaded.config, found.project.name, commandLine.branch, { prepare: Boolean(commandLine.prepare), dryRun });
     const work = commandLine.prepare ? prepareSendWork : prWork;
     return work(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
@@ -803,8 +805,9 @@ const checkWork = (config, project, branches, { json }) => {
   return result.ok ? 0 : 1;
 };
 
-// branches null: --ready, the ready ones of the mailbox (SND-R5).
-const prWork = (config, project, branches, dryRun) => {
+// The forms of nbs pr that sync main, then ask their one question on the terminal. words: what follows the project on
+// the command line; run(options) does the work.
+const askedWork = (config, project, dryRun, words, run) => {
   const bundle = bundleAsFactory(project);
   const accounts = readAccounts();
   const factoryUid = accounts.uid(FACTORY);
@@ -814,14 +817,17 @@ const prWork = (config, project, branches, dryRun) => {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${[project, ...(branches ?? ["--ready"])].join(" ")}${dryRun ? " (dry run: nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)" : ""}`);
+  say(`nbs pr ${[project, ...words].join(" ")}${dryRun ? " (dry run: nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)" : ""}`);
   // PRM-D21: every run syncs GitHub's main into the mailbox first (PRM-R3's sync, without its listing).
   const sync = (options) => syncMain(config, project, options.dryRun, factoryGid);
-  const options = { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say };
-  const result = branches ? runBatch(config, project, branches, options) : runReady(config, project, options);
+  const result = run({ dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
+
+// branches null: --ready, the ready ones of the mailbox (SND-R5).
+const prWork = (config, project, branches, dryRun) =>
+  askedWork(config, project, dryRun, branches ?? ["--ready"], (options) => (branches ? runBatch(config, project, branches, options) : runReady(config, project, options)));
 
 // The forms of nbs pr that sync main but ask no question and need no terminal: no wait for anybody (sudo -n, a time
 // limit). words: what follows the project on the command line; what: what a real run does; run(options) does the work.
@@ -845,9 +851,16 @@ const unwatchedSendWork = (config, project, dryRun, { words, what }, run) => {
 const prepareSendWork = (config, project, branches, dryRun) =>
   unwatchedSendWork(config, project, dryRun, { words: [...(branches ?? ["--ready"]), "--prepare"], what: "nothing is pushed nor asked; main is synced first" }, (options) => runPrepare(config, project, branches, options));
 
+// SND-R10: nbs pr --retitle, asked on the terminal or prepared.
+const retitleWork = (config, project, branch, { prepare, dryRun }) => {
+  const words = ["--retitle", branch];
+  if (!prepare) return askedWork(config, project, dryRun, words, (options) => runRetitle(config, project, branch, options));
+  return unwatchedSendWork(config, project, dryRun, { words: [...words, "--prepare"], what: "nothing is pushed, edited nor asked; main is synced first" }, (options) => runPrepareRetitle(config, project, branch, options));
+};
+
 // SND-R7: nbs pr --approve.
 const approveSendWork = (config, project, digest, dryRun) =>
-  unwatchedSendWork(config, project, dryRun, { words: ["--approve", digest], what: "main is synced first; the plan is sent only if nothing moved since" }, (options) => runApprove(config, project, digest, options));
+  unwatchedSendWork(config, project, dryRun, { words: ["--approve", digest], what: "main is synced first; the plan is applied only if nothing moved since" }, (options) => runApprove(config, project, digest, options));
 
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
 // ADR-0025), its output shown printable.

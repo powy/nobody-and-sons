@@ -11,7 +11,7 @@ import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from 
 import { unprovenLines } from "./pr-checks-plan.ts";
 import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
-import { logSend } from "./pr-sent-io.ts";
+import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
@@ -131,7 +131,10 @@ const repoHolding = (config, project, commit) => {
   return [(args) => stagingGit(staging, args), (args) => checkoutGit(config, project, args)].find((git) => git(["cat-file", "-e", `${commit}^{commit}`]).status === 0);
 };
 
-/** SND-R2, SND-R5: where an open PR's head stands against the mailbox's tip (pr-check-plan.ts, HeadPlace). */
+/**
+ * SND-R2, SND-R5: where an open PR's head stands against the mailbox's tip (pr-check-plan.ts, HeadPlace).
+ * @returns {import("./pr-check-plan.ts").HeadPlace}
+ */
 const headPlace = (config, project, head, tip) => {
   if (!isOid(head)) return "unknown";
   if (head === tip) return "same";
@@ -143,7 +146,7 @@ const headPlace = (config, project, head, tip) => {
 };
 
 /** An open PR as the list and a branch's readiness need it (pr-check-plan.ts, OpenPullRequest). */
-const openPullRequest = (config, project, pr, tip) => ({ number: pr.number, url: pr.url ?? null, head: pr.headRefOid ?? null, place: headPlace(config, project, pr.headRefOid, tip) });
+export const openPullRequest = (config, project, pr, tip) => ({ number: pr.number, url: pr.url ?? null, head: pr.headRefOid ?? null, place: headPlace(config, project, pr.headRefOid, tip) });
 
 /**
  * SND-Q8: how the last PR of a branch without an open one ended (pr-ready-plan.ts, LastPullRequest): {last}, null
@@ -356,7 +359,7 @@ const sendUntilFailure = (config, project, entries, { gh, say, gitEnv, timeoutMs
  */
 export const sendEntries = (config, project, entries, { approved, gh, say, gitEnv, timeoutMs }) => {
   const done = sendUntilFailure(config, project, entries, { gh, say, gitEnv, timeoutMs });
-  const unwritten = logSend(config, project, { approved, branches: done.reached, result: sendResult(done.failure === null, done.reached) });
+  const unwritten = logAct(config, project, { kind: "send", approved, branches: done.reached, result: sendResult(done.failure === null, done.reached) });
   if (unwritten) say(unwritten);
   return done;
 };

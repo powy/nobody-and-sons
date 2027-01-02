@@ -18,6 +18,18 @@ export type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "che
 /** A prepared send. main: the mailbox's main its bases were read against; branches: in the order they would go. */
 export type SendPlan = { version: 1; kind: "send"; project: string; at: string; main: string; branches: PlannedBranch[] };
 
+/** An open pull request with its base and its texts, as GitHub holds it. head: null when GitHub gave no commit id. */
+export type GitHubPullRequest = NonNullable<DocumentBranch["pullRequest"]> & { base: string; title: string; description: string };
+
+/** A branch whose open pull request takes these texts. replaces: those GitHub holds, whole (SND-R10). */
+export type RetitledBranch = PlannedBranch & { pullRequest: NonNullable<PlannedBranch["pullRequest"]>; replaces: { title: string; description: string } };
+
+/** A prepared retitle: one branch. */
+export type RetitlePlan = Omit<SendPlan, "kind" | "branches"> & { kind: "retitle"; branches: [RetitledBranch] };
+
+/** What --prepare writes and --approve reads back (SND-D10). */
+export type PreparedPlan = SendPlan | RetitlePlan;
+
 /** A branch that can go, as the approval shows it and sendBranch sends it (pr-batch-io.mjs, readEntries). */
 export type PlanEntry = { name: string; base: string; title: string; body: string; commit: string };
 
@@ -27,28 +39,34 @@ type PlanFacts = Pick<BatchFacts, "pullRequests" | "checks" | "vmWork">;
 /** A send whose checks passed: what the approval would show (without its question), and what it was made from; main: null when the mailbox has none. */
 export type CheckedSend = { entries: PlanEntry[]; lines: string[]; read: PlanFacts & { main: string | null } };
 
+/** What --prepare shows and writes: the lines of an approval, without its question, and planOf, which gives the plan they come from once it is dated. */
+export type CheckedPlan = { lines: string[]; main: string | null; planOf: (made: { project: string; at: string; main: string }) => PreparedPlan };
+
+/** inPlan: the branches that go with it: a base among them needs no pull request yet. */
+const plannedBranch = ({ name, base, title, body, commit }: PlanEntry, { pullRequests, checks, vmWork }: PlanFacts, inPlan: Set<string>): PlannedBranch => ({
+  branch: name,
+  tip: commit,
+  base,
+  title,
+  description: body,
+  pullRequest: documentPullRequest(pullRequests.get(name)),
+  basePullRequest: inPlan.has(base) ? null : documentPullRequest(pullRequests.get(base)),
+  checks: documentChecks(checks.get(name)),
+  vmWork: (vmWork.get(name) ?? []).map(({ text }) => text),
+});
+
 /** SND-R6: the plan of these entries. at: when it is made (ISO 8601, UTC). */
-export const sendPlan = (entries: PlanEntry[], { project, at, main, pullRequests, checks, vmWork }: { project: string; at: string; main: string } & PlanFacts): SendPlan => {
+export const sendPlan = (entries: PlanEntry[], { project, at, main, ...facts }: { project: string; at: string; main: string } & PlanFacts): SendPlan => {
   const planned = new Set(entries.map(({ name }) => name));
-  return {
-    version: 1,
-    kind: "send",
-    project,
-    at,
-    main,
-    branches: entries.map(({ name, base, title, body, commit }) => ({
-      branch: name,
-      tip: commit,
-      base,
-      title,
-      description: body,
-      pullRequest: documentPullRequest(pullRequests.get(name)),
-      basePullRequest: planned.has(base) ? null : documentPullRequest(pullRequests.get(base)),
-      checks: documentChecks(checks.get(name)),
-      vmWork: (vmWork.get(name) ?? []).map(({ text }) => text),
-    })),
-  };
+  return { version: 1, kind: "send", project, at, main, branches: entries.map((entry) => plannedBranch(entry, facts, planned)) };
 };
+
+/** SND-R10: a branch whose open pull request takes the entry's texts. github: that pull request, as GitHub holds it. */
+export const retitledBranch = (entry: PlanEntry, facts: PlanFacts, { number, url, head, title, description }: GitHubPullRequest): RetitledBranch => ({
+  ...plannedBranch(entry, facts, new Set()),
+  pullRequest: { number, url, head },
+  replaces: { title, description },
+});
 
 export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 

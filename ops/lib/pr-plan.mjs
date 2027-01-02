@@ -175,6 +175,9 @@ export const stagingUpdates = (bundleRefs, stagingRefs) => {
 /** PRM-R2: gh pr create, its body read from stdin. */
 export const ghCreateWords = (branch, title, base = "main") => ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", "-"];
 
+/** SND-R10: gh pr edit, its body read from stdin. */
+export const ghEditWords = (number, title) => ["gh", "pr", "edit", String(number), "--title", title, "--body-file", "-"];
+
 /** The push of the branch to GitHub: fast-forward only, never forced. */
 export const pushWords = (branch, commit) => {
   // Review: an empty source would make the refspec a delete (":refs/heads/<b>"): only a full id or the branch itself.
