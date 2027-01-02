@@ -58,8 +58,8 @@ export const parseCommandLine = (args) => {
   if (spec.actions && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
-  // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
-  const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchAction || spec.branchAction === action);
+  // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6, CHK-D12: nbs director approve-spec and suite take one.
+  const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchActions || spec.branchActions.includes(action));
   const [branch, ...afterBranch] = takesBranch ? afterTarget : [undefined, ...afterTarget];
   // CUT-R11: nbs director send's folder.
   const takesFolder = Boolean(spec.folderAction) && spec.folderAction === action;

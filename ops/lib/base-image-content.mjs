@@ -50,6 +50,7 @@ const LOOP_SCRIPTS = [
   "director-gate.mjs",
   "director-loop.mjs",
   "director-prove-builders.mjs",
+  "director-suite.mjs",
   "director-watched-check.mjs",
   "lib/builders-proof.mjs",
   "lib/check-passes.mjs",

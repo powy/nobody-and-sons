@@ -57,6 +57,7 @@ import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
 import { runDirectorSend } from "./lib/director-send-io.ts";
+import { runDirectorSuite } from "./lib/director-suite-io.ts";
 import { runProveBuilders } from "./lib/prove-builders-io.ts";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
@@ -461,6 +462,15 @@ const main = async () => {
       return 1;
     }
     return runProveBuilders(loaded.config, found.project, commandLine.builders, { dryRun, say, complain });
+  }
+  // CHK-D12: the big tests asked of the director; neither started nor stopped here either.
+  if (commandLine.command === "director" && commandLine.action === "suite") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return runDirectorSuite(loaded.config, found.project, commandLine.branch, { dryRun, say, complain });
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);

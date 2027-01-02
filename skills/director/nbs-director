@@ -7,6 +7,8 @@
 #                                  --against: as it would be in the project's director's folder, CUT-R11, CUT-D23)
 #        nbs-director prove-builders <project> <n> [--dry-run]   (asks the loop for the proof that n full checks pass at
 #                                  once here, DIR-R16)
+#        nbs-director suite <project> [<branch>] [--dry-run]   (asks the loop for the big tests before any new item, on a
+#                                  branch's stack or on every stack that lacks a pass, CHK-D12)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
 
@@ -27,6 +29,12 @@ fi
 if [ "${1:-}" = prove-builders ] && [ $# -ge 2 ]; then
   shift
   exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_PROVE_BUILDERS:-$HOME/.claude/skills/director/director-prove-builders.mjs}" "$@"
+fi
+
+# CHK-D12: the request for the big tests; alone, it is the project of that name. (Both paths: for tests only.)
+if [ "${1:-}" = suite ] && [ $# -ge 2 ]; then
+  shift
+  exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_SUITE:-$HOME/.claude/skills/director/director-suite.mjs}" "$@"
 fi
 
 run() { printf '+ %s\n' "$*"; "$@"; }

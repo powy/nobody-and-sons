@@ -32,9 +32,9 @@ export const requestTarget = ({ branch }) => branch ?? "every stack";
 const comesBack = (task, merged) => wasDelivered(task) && !isRetired(task) && !merged.has(task.id) && ["running", "waiting"].includes(task.state);
 
 /** Why a branch that is in no stack can't be run, or undefined when it is waited for. */
-const whyGone = (branch, { tasks, merged }) => {
+export const whyGone = (branch, { tasks, merged }) => {
   const task = taskOfBranch(tasks, branch);
-  if (task === undefined) return `no task has the branch ${branch}`;
+  if (task === undefined) return `${branch}: no task has this branch`;
   if (isRetired(task) || merged.has(task.id)) return `${branch} is merged`;
   if (!wasDelivered(task)) return `${branch} is not delivered yet`;
   if (task.state === "blocked") return `the task of ${branch} is blocked: it waits for an answer`;

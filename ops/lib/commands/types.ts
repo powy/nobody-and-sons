@@ -28,8 +28,8 @@ export type CommandSpec = {
   actions?: string[];
   target?: string;
   branch?: string;
-  /** the only action that takes the branch; absent, every one does */
-  branchAction?: string;
+  /** the only actions that take the branch; absent, every one does */
+  branchActions?: string[];
   /** the only action that takes a folder, after the project */
   folderAction?: string;
   /** the only action that takes a number of builders, after the project */
