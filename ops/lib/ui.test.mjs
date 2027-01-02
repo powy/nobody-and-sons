@@ -121,7 +121,7 @@ test("UI-R11: a request with the cookie is served; one without it, or with a wro
 
 test("UI-R12: every response forbids framing, caching and referrers to other sites, and limits what a page may load", () => {
   assert.equal(SECURITY_HEADERS["X-Frame-Options"], "DENY");
-  assert.equal(SECURITY_HEADERS["Content-Security-Policy"], "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'");
+  assert.equal(SECURITY_HEADERS["Content-Security-Policy"], "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'");
   assert.equal(SECURITY_HEADERS["Cache-Control"], "no-store");
   assert.equal(SECURITY_HEADERS["Referrer-Policy"], "same-origin");
 });

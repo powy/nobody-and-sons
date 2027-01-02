@@ -52,6 +52,7 @@ import {
   requestPath,
   securityHeaderLines,
   tokenOfForm,
+  withHomeScreenLinks,
 } from "./ui.mjs";
 import { vmName } from "./vm-content.mjs";
 import { portInUse } from "./ui-service-plan.ts";
@@ -230,9 +231,15 @@ const readFacts = (config) => {
   };
 };
 
+/** RMT-R10: the answers to requests of the remote name, whose pages can be installed on a home screen. */
+const remoteAnswers = new WeakSet();
+/** A page, or its beginning, as this answer sends it. */
+const pageFor = (response, html) => (remoteAnswers.has(response) ? withHomeScreenLinks(html) : html);
+
+/** body: a page, an empty text, or a static file's content. */
 const send = (response, status, body, extraHeaders = {}) => {
   response.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8", ...extraHeaders });
-  response.end(body);
+  response.end(typeof body === "string" ? pageFor(response, body) : body);
 };
 
 // UI-R4: no graphical prompt either: git and ssh may open one (askpass) when a desktop session is visible.
@@ -418,7 +425,7 @@ const run = async (server, action, sender, response) => {
       },
     });
     response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
-    page.write(runPageStart(action));
+    page.write(pageFor(response, runPageStart(action)));
     result = await ended;
     // Before the run is released: until then the act is shown as running.
     log.end(runOutcome(result));
@@ -689,6 +696,7 @@ const route = async (server, request, response) => {
 
 // UI-F2: one failing request answers 500 and is reported in the terminal; it never stops the server.
 const handle = (server) => async (request, response) => {
+  if (isRemoteHost(request.headers.host, server.config.ui?.remote)) remoteAnswers.add(response);
   try {
     await route(server, request, response);
   } catch (error) {
