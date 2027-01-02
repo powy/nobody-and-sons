@@ -55,6 +55,8 @@ import { portInUse } from "./ui-service-plan.ts";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
+import { deviceCookie, pairPage, remoteAnswer } from "./ui-pairing.ts";
+import { pairDevice } from "./ui-pairing-io.ts";
 
 // UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
 // git is told this one folder is trusted; nothing is written.
@@ -435,18 +437,48 @@ const showRun = (server, name, response) => {
 
 // RMT-R11, RMT-D8: a static file, or 404. Its address changes with its content, so the browser may keep it for good.
 const STATIC_CACHE = "private, max-age=31536000, immutable";
+const sendStatic = (file, response) => send(response, 200, file.content, { "Content-Type": file.type, "Cache-Control": STATIC_CACHE });
 const showStatic = (path, response) => {
   const file = staticFileAt(path);
-  return file ? send(response, 200, file.content, { "Content-Type": file.type, "Cache-Control": STATIC_CACHE }) : send(response, 404, refusalPage(404));
+  return file ? sendStatic(file, response) : send(response, 404, refusalPage(404));
+};
+
+// RMT-D12: on the remote name every refusal is this one, whatever was wrong. The connection ends with it, always: a
+// body left unread is never waited for.
+const refuseRemote = (response) => send(response, 403, "", { Connection: "close" });
+
+// RMT-R5: a code typed on the pair page: the right one gives the device its cookie. The reason of a refusal is for the
+// log only, and never holds what was typed.
+const pairRequest = async (server, request, response) => {
+  const body = await readBody(request);
+  const code = parseForm(body ?? "")?.code ?? "";
+  const refusal = userStateRefusal(server.config);
+  const paired = body === null
+    ? { ok: false, why: "the form is too long, or was cut off" }
+    : refusal ? { ok: false, why: refusal } : await pairDevice(server.devices, { code, login: request.headers["tailscale-user-login"] }, () => new Date());
+  if (paired.ok) return send(response, 303, "", { Location: "/", "Set-Cookie": deviceCookie(paired.secret) });
+  server.complain(`nbs ui: a device was not paired: ${paired.why}`);
+  return refuseRemote(response);
+};
+
+/** RMT-R4: a request on the remote name, by what remoteAnswer said of it. */
+const serveRemote = (server, answer, path, request, response) => {
+  if (answer === "page") return send(response, 200, pairPage());
+  if (answer === "pair") return pairRequest(server, request, response);
+  const file = answer === "static" ? staticFileAt(path) : null;
+  return file ? sendStatic(file, response) : refuseRemote(response);
 };
 
 /** UI-R2, UI-R11, UI-R12: one request, checked in that order: host, secret, then the page or the action. */
 const route = (server, request, response) => {
+  // RMT-R4: the remote name has its own rules: the launch secret is not even looked at there.
+  const path = requestPath(request.url);
+  const answer = remoteAnswer({ remote: server.config.ui?.remote, headers: request.headers, method: request.method, path });
+  if (answer) return serveRemote(server, answer, path, request, response);
   if (!hostAllowed(request.headers.host, server.port)) return send(response, 421, refusalPage(421));
   const access = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
   if (access.kind === "refuse") return send(response, access.status, refusalPage(access.status));
   if (access.kind === "login") return send(response, 303, "", { Location: access.location, "Set-Cookie": access.setCookie });
-  const path = requestPath(request.url);
   if (path === null) return send(response, 400, refusalPage(400));
   if (path === "/run") return request.method === "POST" ? runRequest(server, request, response) : send(response, 405, refusalPage(405), { Allow: "POST" });
   if (path.startsWith("/reports/")) return request.method === "GET" ? showReport(server, path.slice("/reports/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
@@ -500,6 +532,8 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       formToken: randomBytes(24).toString("base64url"),
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
+      // RMT-R5: the folder of the store of paired devices.
+      devices: userStatePaths(config, process.env, homedir()).ui,
       // PRV-R7: the review reports, where nbs review prepare writes them.
       reports: reports ?? userStatePaths(config, process.env, homedir()).reviews,
       nbsScript,

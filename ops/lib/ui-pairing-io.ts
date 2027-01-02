@@ -1,0 +1,85 @@
+// RMT-R5: the store of pairing codes and devices, read and written under one lock: nbs ui pair makes a code, the
+// interface's server tries one. The decisions are in ops/lib/ui-pairing.ts.
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import type { LockResult } from "./log-promote-io.ts";
+import { releaseLock, takeLock } from "./pool-lock.mjs";
+import { writePrivateFile } from "./private-file.ts";
+import { afterWrongCode, CODE_LENGTH, codeFrom, countTry, formatStore, newDeviceName, normalizeCode, parseStore, withCode, withDevice } from "./ui-pairing.ts";
+import type { PairingStore, Rights } from "./ui-pairing.ts";
+import { readOrNull } from "./user-timer-io.mjs";
+
+const DEVICES_FILE = "devices.json";
+const LOCK_TRIES = 20;
+const LOCK_WAIT_MS = 150;
+
+type Refused = { ok: false; why: string };
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * One change of the store, read, made and written under its lock, so that the command and the server never lose each
+ * other's. Waits a few seconds for a live holder. A store that can't be locked, read or written is a refusal, never
+ * thrown. Makes the folder: the caller checks first that the user's state has its place (userStateRefusal). `change` is synchronous: nothing else of this process runs while the lock is held.
+ */
+const changeStore = async <Done extends { ok: true }>(folder: string, what: string, change: (store: PairingStore, write: (store: PairingStore) => void) => Done | Refused): Promise<Done | Refused> => {
+  const path = join(folder, DEVICES_FILE);
+  const lockPath = `${path}.lock`;
+  try {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    let lock = takeLock(lockPath, what, new Date()) as LockResult;
+    for (let index = 1; index < LOCK_TRIES && !lock.ok && !("stuck" in lock); index += 1) {
+      await wait(LOCK_WAIT_MS);
+      lock = takeLock(lockPath, what, new Date()) as LockResult;
+    }
+    if (!lock.ok) {
+      const why = "stuck" in lock
+        ? `${lock.stuck} was left by a run that died while replacing a stale lock: once no nbs ui pair runs and no device is being paired, remove it, then try again`
+        : `${path} is held by ${lock.holder.what} (PID ${lock.holder.pid}, since ${lock.holder.started}): try again when it is done`;
+      return { ok: false, why };
+    }
+    try {
+      const parsed = parseStore(readOrNull(path));
+      if (!parsed.ok) return { ok: false, why: `${path} can't be used: ${parsed.why}` };
+      return change(parsed.store, (store) => writePrivateFile(folder, DEVICES_FILE, formatStore(store)));
+    } finally {
+      releaseLock(lockPath);
+    }
+  } catch (error) {
+    return { ok: false, why: `${path} can't be read or written: ${reasonOf(error)}` };
+  }
+};
+
+/** RMT-D7: slow on purpose: a fast hash of a code this short could be searched within its ten minutes. */
+const hashOfCode = (code: string, salt: string): Buffer => scryptSync(normalizeCode(code), Buffer.from(salt, "hex"), 32);
+
+/** Makes a new code for the next device, in place of any other; the code itself is only in the answer. */
+export const makeCode = (folder: string, { name: asked, rights }: { name: string | null; rights: Rights }, clock: () => Date): Promise<{ ok: true; code: string; name: string } | Refused> =>
+  changeStore(folder, "nbs ui pair", (store, write) => {
+    const named = newDeviceName(store.devices, asked);
+    if (!named.ok) return named;
+    const code = codeFrom(randomBytes(CODE_LENGTH));
+    const salt = randomBytes(16).toString("hex");
+    write(withCode(store, { salt, hash: hashOfCode(code, salt).toString("hex"), name: named.name, rights }, clock()));
+    return { ok: true, code, name: named.name };
+  });
+
+/** Tries a code as typed. The right one makes a device of this login; its secret is only in the answer. `why` is for the log, never for the device. */
+export const pairDevice = (folder: string, { code: typed, login }: { code: string; login: string }, clock: () => Date): Promise<{ ok: true; secret: string } | Refused> =>
+  changeStore(folder, "a device being paired", (store, write) => {
+    const now = clock();
+    const counted = countTry(store, now);
+    if (!counted.ok) return counted;
+    // Written before the check: a server stopped in between has still counted the try (RMT-R12).
+    write(counted.store);
+    if (!timingSafeEqual(hashOfCode(typed, counted.code.salt), Buffer.from(counted.code.hash, "hex"))) {
+      const left = afterWrongCode(counted.store);
+      if (left !== counted.store) write(left);
+      return { ok: false, why: left.code ? `a wrong code (try ${counted.code.tries})` : "a wrong code, the last try: the code is ended" };
+    }
+    const secret = randomBytes(32).toString("base64url");
+    write(withDevice(counted.store, counted.code, { id: randomBytes(8).toString("hex"), login, secretHash: createHash("sha256").update(secret).digest("hex") }, now));
+    return { ok: true, secret };
+  });

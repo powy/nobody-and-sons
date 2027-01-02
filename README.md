@@ -43,6 +43,7 @@ Run from this checkout, on the host (`alias nbs="node <checkout>/ops/nbs.mjs"`).
 | `nbs director send <project> <folder>` | Installs a prepared roadmap folder in the director's folder, once the VM's check accepts it |
 | `nbs director prove-builders <project> <n>` | Asks the director to run the full check n times at once: the proof that lets several builders run |
 | `nbs ui` | Prints the link of the local web page with every project's state (a service of yours; `--foreground` serves it in the terminal) |
+| `nbs ui pair [--actions] [--name <text>]` | Prints a one-time code that lets one device, such as a phone, into that page from the tailnet, to read, or to act with `--actions` (needs `ui.remote` in the host's file) |
 
 The scripts behind them are in [ops/](ops/); each has its own `--dry-run`. Installing on a new machine: [docs/runbooks/install-factory.md](docs/runbooks/install-factory.md). Building the base image by hand: [docs/runbooks/base-image.md](docs/runbooks/base-image.md).
 
