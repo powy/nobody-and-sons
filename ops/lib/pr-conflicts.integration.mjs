@@ -390,6 +390,23 @@ test("SND-R13, SND-Q10: a base already sent isn't merged for a branch on it that
   assert.deepEqual(conflictsSaid(under(said, "feat/sent")), ["  conflicts with fix/late in shared.txt"]);
 });
 
+test("SND-R13, SND-D20: a base already sent is merged with the others even when all that is built on it waits for a branch that conflicts", () => {
+  const p = fresh();
+  addBranch(p, "feat/aaa", { "shared.txt": shared({ 10: "from aaa" }) });
+  addBranch(p, "feat/sent", { "shared.txt": shared({ 3: "from sent" }) });
+  addBranch(p, "feat/top", { "shared.txt": shared({ 3: "from sent", 10: "from top" }) }, "feat/sent");
+  addBranch(p, "feat/top-more", { "more.txt": "more\n" }, "feat/top");
+  addBranch(p, "fix/late", { "shared.txt": shared({ 3: "from late" }) });
+  passed(p, "feat/aaa", "feat/sent", "feat/top", "fix/late");
+  const head = git(p.seed, "rev-parse", "feat/sent");
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 5, state: "OPEN", headRefName: "feat/sent", baseRefName: "main", headRefOid: head, url: "https://example.invalid/me/shop/pull/5" }]));
+  const { said } = checking(p);
+  assert.equal(under(said, "fix/late").at(-1), "  ready", said.join("\n"));
+  assert.deepEqual(conflictsSaid(under(said, "feat/top")), ["  conflicts with feat/aaa in shared.txt"]);
+  assert.deepEqual(conflictsSaid(under(said, "feat/sent")), ["  conflicts with fix/late in shared.txt"]);
+  assert.deepEqual(conflictsSaid(under(said, "feat/top-more")), []);
+});
+
 test("SND-R13: without a main in the mailbox, one line says that conflicts weren't checked, and no branch is kept out for it", () => {
   const p = fresh();
   addBranch(p, "feat/a", { "a.txt": "a\n" });

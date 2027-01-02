@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, titleTypeNote, withoutCredentials } from "./pr-plan.mjs";
+import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, titleTypeNote, usedReport, withoutCredentials } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -53,6 +53,13 @@ test("PRM-R2: the body is the branch's one added report, else the list of its co
   assert.equal(prBody({ reports: [{ path: "docs/reports/cart.md", text: "# Cart\n" }], commits }), "# Cart\n");
   assert.equal(prBody({ reports: [], commits }), "- feat(cart): add\n- Merge sort: faster\n- test(cart): more\n");
   assert.equal(prBody({ reports: [{ path: "a", text: "A" }, { path: "b", text: "B" }], commits }), "- feat(cart): add\n- Merge sort: faster\n- test(cart): more\n");
+  // Only the report the title or the body comes from is read: the newest kit report, else the only one.
+  const kit = (day) => `docs/reports/2026-12-${day}-1015Z_none_cart.md`;
+  assert.equal(usedReport([kit("12"), "docs/reports/notes.md", kit("11")]), kit("12"));
+  assert.equal(usedReport([kit("11"), kit("12")]), kit("12"));
+  assert.equal(usedReport(["docs/reports/notes.md"]), "docs/reports/notes.md");
+  assert.equal(usedReport(["docs/reports/a.md", "docs/reports/b.md"]), null);
+  assert.equal(usedReport([]), null);
 });
 
 test("PRM-R1: the staging repo mirrors the bundle's branches: created, moved, deleted; nothing else", () => {

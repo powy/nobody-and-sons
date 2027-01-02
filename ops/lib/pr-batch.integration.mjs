@@ -604,6 +604,48 @@ test("PRM-D21 (review): GitHub's base and the mailbox's each hold commits the ot
   assert.equal(user.asked.length, 0);
 });
 
+test("SND-R1, PRM-D21: the same base is a problem when the checkout never had the mailbox's tip; --check says it too", () => {
+  const p = fresh();
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  git(p.checkout, "checkout", "-q", "feat/cart");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  const hostTip = git(p.checkout, "rev-parse", "HEAD");
+  git(p.checkout, "checkout", "-q", "main");
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later, in the VM");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  openPr(p, 5, "feat/cart", hostTip);
+  const diverged = /feat\/cart's open PR #5 and the mailbox's feat\/cart each hold commits the other lacks/;
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, diverged);
+  assert.equal(user.asked.length, 0);
+  const said = [];
+  assert.equal(runCheck(config, p.project, ["feat/menu"], { ...p.options, say: (line) => said.push(line) }).ok, false);
+  assert.match(said.join("\n"), diverged);
+});
+
+test("SND-R1: two branches that merged each other's older commits share them, whichever is looked at first", () => {
+  const p = fresh();
+  // Two merge bases: one commit of main, one that isn't in it.
+  addBranch(p, "feat/one", "main", ["feat(one): first"]);
+  const shared = git(p.seed, "rev-parse", "HEAD");
+  addBranch(p, "feat/two", "main", ["feat(two): first"]);
+  git(p.seed, "checkout", "-q", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "chore: main moves");
+  git(p.seed, "push", "-q", p.paths.mailbox, "main");
+  for (const [name, commits] of [["feat/one", ["main"]], ["feat/two", ["main", shared]]]) {
+    git(p.seed, "checkout", "-q", name);
+    for (const commit of commits) git(p.seed, "merge", "-q", "--no-ff", "-m", "merge", commit);
+    git(p.seed, "push", "-q", p.paths.mailbox, name);
+  }
+  const { error } = runBatch(config, p.project, ["feat/one", "feat/two"], { ...p.options, confirm: () => assert.fail("nothing to ask") });
+  assert.match(error, /feat\/one shares commits with feat\/two that aren't in main/);
+  assert.match(error, /feat\/two shares commits with feat\/one that aren't in main/);
+});
+
 test("PRM-D21: the checkout's branch only ahead of the mailbox's (a commit made on the host) is said so, not called diverged", () => {
   const p = fresh();
   assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
