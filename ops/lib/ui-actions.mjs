@@ -1,10 +1,9 @@
 // Interface V1, actions (spec docs/specs/UI-review-interface.md, UI-S2): which nbs command a button runs, the checks
 // of a POST, the run page and the run files. Pure but for the stylesheet's address in each page, read once from
 // ops/static/ (RMT-D18): the server (ops/lib/ui-server.mjs) does the I/O.
-import { timingSafeEqual } from "node:crypto";
 import { factorySteps, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
 import { STEPS, shellLine, stepInvocation } from "./nbs-steps.mjs";
-import { UI_ADDRESS, escapeHtml, page, pageHead } from "./ui.mjs";
+import { UI_ADDRESS, escapeHtml, page, pageHead, sameSecret } from "./ui.mjs";
 
 /** UI-D9: a run still going after this long is stopped, with every process it started (nbs start waits at most 5 min for SSH, nbs stop 3 min for the shutdown). */
 export const RUN_TIMEOUT_MINUTES = 60;
@@ -164,20 +163,12 @@ export const terminalLines = (action, { repoDir, userNode, factoryNode, hostName
   return { nbsLine: shellLine(["node", `${repoDir}/ops/nbs.mjs`, ...action.command, "--host", hostName]), sudoLines };
 };
 
-/** Whether a token given is the one expected, compared in constant time. */
-export const sameToken = (given, expected) => {
-  if (typeof given !== "string") return false;
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
-
 /**
  * UI-R6: why a POST is refused, or null. The form token always; Origin and Sec-Fetch-Site when the browser sends them.
  * @param {{headers: object, token?: string, formToken: string, port: number}} input
  */
 export const checkPost = ({ headers, token, formToken, port }) => {
-  if (!sameToken(token, formToken)) return "the form's token is missing or out of date: reload the page";
+  if (!sameSecret(token, formToken)) return "the form's token is missing or out of date: reload the page";
   if (headers.origin !== undefined && headers.origin !== `http://${UI_ADDRESS}:${port}`) return "the request comes from another site";
   if (headers["sec-fetch-site"] !== undefined && headers["sec-fetch-site"] !== "same-origin") return "the browser says the request isn't from this page";
   return null;

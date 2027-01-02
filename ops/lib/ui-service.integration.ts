@@ -132,6 +132,27 @@ test("RMT-Q8: a command isn't started once the checkout holds changed code", { t
   }
 });
 
+test("RMT-R1, RMT-Q8: nbs ui --foreground starts a command from a checkout with changed code: only the service has the guard", { timeout: 30000 }, async () => {
+  const file = join(checkout, "ops/prune.mjs");
+  const original = readFileSync(file, "utf8");
+  writeFileSync(file, `${original}// changed\n`);
+  try {
+    const port = await freePort();
+    const child = spawn(process.execPath, [join(checkout, "ops/nbs.mjs"), "ui", "--foreground", "--port", String(port), "--host", HOST], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, XDG_STATE_HOME: join(scratch, "foreground") } });
+    children.push(child);
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => (output += chunk));
+    const secret = await until(() => output.match(/\?key=(\S+)/)?.[1] ?? null, () => output);
+    const { cookie } = await call(port, { path: `/?key=${secret}` });
+    const token = (await call(port, { cookie })).body.match(/name="token" value="([^"]+)"/)?.[1];
+    const started = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}` });
+    assert.equal(started.status, 200, started.body);
+    assert.match(started.body, /nbs start sample --dry-run/);
+  } finally {
+    writeFileSync(file, original);
+  }
+});
+
 test("RMT-Q8: an edited host file and an untracked file don't stop the service", { timeout: 30000 }, async () => {
   const file = join(checkout, "config/hosts", `${HOST}.json`);
   const original = readFileSync(file, "utf8");

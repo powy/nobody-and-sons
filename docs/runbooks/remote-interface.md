@@ -62,6 +62,14 @@ From another device of the tailnet under your login, a computer or the phone, op
 
 The first time, write the answer in the spec's RMT-Q1: no test can know it, since none joins a tailnet.
 
+A second check, apart from the table above, from the same device:
+
+```
+curl -sI -H 'Host: 127.8.7.38:8738' https://<machine>.<tailnet>.ts.net/
+```
+
+**401** here confirms a known limit, and doesn't stop you: someone on your tailnet who also holds the link of `nbs ui` could use it from there, without being paired. **403** or **421** means they can't. Anything else (502, 503, no answer) proves nothing: run it again once the first check gets its 403. Write the answer in the spec's RMT-Q16. If that link was ever seen by someone else, `systemctl --user restart nbs-ui.service` makes a new one and ends the old.
+
 ## 5. Pair a phone
 On the host, one of these two. To read only:
 

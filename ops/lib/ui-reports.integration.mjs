@@ -6,7 +6,7 @@
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,6 +145,33 @@ test("UI-R7, PRV-D10: a prepare refused as it would start (409) leaves the other
     rmSync(marker, { recursive: true, force: true });
   }
   assert.equal((await post({ real: kept })).status, 200);
+});
+
+test("UI-R7: a real run refused as it would start keeps its offer and the others", { timeout: 15000 }, async () => {
+  const other = realToken(await post({ action: "stop", target: "blog" }));
+  const offered = realToken(await post({ action: "stop", target: "shop" }));
+  assert.ok(other && offered, "no real-run form after a clean dry run");
+  const runs = join(scratch, "runs");
+  const aside = join(scratch, "runs-aside");
+  // A file in the place of the runs' folder: it can't be made.
+  renameSync(runs, aside);
+  writeFileSync(runs, "");
+  try {
+    assert.equal((await post({ real: offered })).status, 500);
+  } finally {
+    rmSync(runs);
+    renameSync(aside, runs);
+  }
+  // A folder in the marker's place: the marker can't be taken (UI-D10).
+  const marker = join(runs, "running.json");
+  mkdirSync(marker);
+  try {
+    for (const real of [other, offered]) assert.equal((await post({ real })).status, 409);
+  } finally {
+    rmSync(marker, { recursive: true, force: true });
+  }
+  assert.equal((await post({ real: offered })).status, 200);
+  assert.equal((await post({ real: other })).status, 403, "the real run that started ended the other offer");
 });
 
 test("PRV-R7: only a declared project's report is read: other paths, other files and other methods are refused", { timeout: 15000 }, async () => {

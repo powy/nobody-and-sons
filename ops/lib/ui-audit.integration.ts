@@ -251,6 +251,22 @@ test("RMT-R8: a real run whose line can't be written doesn't start, and its offe
   assert.match(again.body, /already started/);
 });
 
+test("RMT-R8, UI-R7: a real run whose line can't be written ends no other offer", { timeout: 30000 }, async () => {
+  const { port } = await serve();
+  const offerOf = async () => {
+    const dry = await post(port, "phone", await formOf(port, STOP_SHOP));
+    return formIn(dry.body, { real: dry.body.match(/name="real" value="([^"]+)"/)?.[1] ?? "" });
+  };
+  const offer = await offerOf();
+  const other = await offerOf();
+  rmSync(actsFile);
+  mkdirSync(actsFile);
+  assert.equal((await post(port, "phone", offer)).status, 500);
+  rmSync(actsFile, { recursive: true });
+  assert.equal((await post(port, "phone", offer)).status, 403, "its own offer is used up");
+  assert.equal((await post(port, "phone", other)).status, 200);
+});
+
 test("RMT-R8: an act that can't start for want of the runs' folder leaves its line too", async () => {
   const { port, log } = await serve();
   const form = await formOf(port, STOP_SHOP);

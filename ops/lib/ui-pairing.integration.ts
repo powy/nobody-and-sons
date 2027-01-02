@@ -203,6 +203,27 @@ test("RMT-R5, RMT-R12: a used, late or wrong code, a malformed one, another orig
   for (const typed of [code, wrong]) for (const shape of [typed, typed.replace("-", "")]) assert.ok(!log.join("\n").toUpperCase().includes(shape));
 });
 
+test("RMT-R5: the log says why a pairing was refused, the same reason once a minute, each wrong try apart", async (t) => {
+  startAgain();
+  const { port, log } = await serve();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const logged = () => log.filter((line) => line.includes("a device was not paired"));
+  const refuse = async (times: number) => {
+    for (let index = 0; index < times; index += 1) assertBareRefusal(await post(port, "CCCCC-CCCCC"), "no right code");
+  };
+  await refuse(3);
+  assert.equal(logged().length, 1, log.join("\n"));
+  assert.match(logged()[0], /no code is waiting/);
+  t.mock.timers.tick(60_001);
+  await refuse(1);
+  assert.equal(logged().length, 2, log.join("\n"));
+  await pair();
+  await refuse(5);
+  const tries = logged().slice(2);
+  assert.equal(tries.length, 5, log.join("\n"));
+  for (const [index, said] of ["try 1", "try 2", "try 3", "try 4", "the last try"].entries()) assert.ok(tries[index].includes(said), tries[index]);
+});
+
 test("RMT-R5: a new code ends the one before", async () => {
   startAgain();
   const { port } = await serve();

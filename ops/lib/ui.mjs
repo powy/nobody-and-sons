@@ -5,11 +5,11 @@ import { timingSafeEqual } from "node:crypto";
 import { ago, diskWarnings, DISKS_STALE_HOURS, FUTURE_HOURS, gibOfBytes, HOUR_MS } from "./disk-warning.mjs";
 import { iconAddress, manifestAddress, stylesheetAddress, THEME_COLORS } from "./ui-static.ts";
 
-/** UI-R1, UI-Q3: the port nbs ui listens on unless --port says otherwise. */
+/** UI-R1, UI-Q3, RMT-Q7: the port of the interface's service, and of nbs ui --foreground unless --port says otherwise. */
 export const DEFAULT_UI_PORT = 8738;
 
 /**
- * UI-R1, UI-D7: the loopback address nbs ui alone listens on. Browsers share cookies between all ports of one host,
+ * UI-R1, UI-D7, RMT-R11: the loopback address the interface listens on, the only one. Browsers share cookies between all ports of one host,
  * so on 127.0.0.1 the launch secret would reach every local server the browser visits (a project's dev server, another
  * account's listener). Linux routes all of 127.0.0.0/8 to the loopback interface, so this address needs no setup.
  */
@@ -65,7 +65,8 @@ export const parseBareBranches = (stdout) =>
     .map((ref) => ref.replace(/^refs\/heads\//, ""))
     .filter((name) => name !== "main");
 
-const sameSecret = (given, secret) => {
+/** Whether a secret or a token given is the one expected, compared in constant time. */
+export const sameSecret = (given, secret) => {
   if (typeof given !== "string") return false;
   const a = Buffer.from(given);
   const b = Buffer.from(secret);

@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-25
-- **Related:** [ADR-0011](0011-user-commands-and-review-interface.md) (settles its "later" for remote access), [ADR-0024](0024-interface-may-use-npm-packages.md) (proposed; packages in the interface: none is needed here), spec [UI](../specs/UI-review-interface.md) (UI-R2, R6, R11, R12, UI-D7), spec [RMT](../specs/RMT-remote-interface.md) (RMT-D1 to D6)
+- **Related:** [ADR-0011](0011-user-commands-and-review-interface.md) (settles its "later" for remote access), [ADR-0024](0024-interface-may-use-npm-packages.md) (packages in the interface: none is needed here), spec [UI](../specs/UI-review-interface.md) (UI-R2, R6, R11, R12, UI-D7), spec [RMT](../specs/RMT-remote-interface.md) (RMT-D1 to D6)
 
 ## Context
 The interface answers only a browser on the host: it listens on a loopback address of its own, checks the `Host` header, and asks for a launch secret printed in the terminal. The user wants to read the factory's state and act on it from a phone, away from the host.
@@ -31,6 +31,7 @@ The local address keeps its own rules, and no secret of one address is accepted 
 - Reaching the interface remotely depends on Tailscale: its daemon on the host, its service for certificates and names. The local address works without it.
 - The interface trusts Serve to set the identity header on what comes from the tailnet, and to remove one sent by a client. It can't tell Serve from another local process, which is why the device's cookie is always required.
 - Serve can't tell the interface from another local process either: whoever holds the port receives the phone's cookie. A socket unit is meant to hold the port while the service is down; the spec says what remains (RMT-Q15).
+- The interface tells its two addresses apart by the `Host` alone. If Serve passes on a `Host` chosen by its caller, as it is believed to, a tailnet device that holds the launch secret gets the local address's rules without login or pairing (RMT-Q16).
 - Each tailnet is one site for a browser (`ts.net` is on the Public Suffix List): the cookie's `SameSite` doesn't separate the interface from the user's other machines, so the checks on a remote POST are exact and none is optional (RMT-D5).
 - The machine's tailnet name becomes public in certificate transparency logs once HTTPS is on (RMT-Q6).
 - One thing can't be tested by the factory: how Serve reaches the interface on a real host. It is a named check in the runbook, and the spec says what changes if it differs (RMT-Q1).

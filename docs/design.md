@@ -100,7 +100,7 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
   nbs-instance/                            the factory running on this machine (the user's)
     sources/                               the engine as root runs it: main only
     data/                                  private instance repo: host settings, archive of readable files
-    state/                                 the user's run logs: ui-runs/, provision-vm/, prune/, reviews/
+    state/                                 the user's run logs and state: ui-runs/, provision-vm/, prune/, reviews/, ui/ (paired devices, their log)
   exchange/                                factory's: everything passing between the VMs and the user
     state/                                 hourly.lock, index/to-review.md
     <project>/

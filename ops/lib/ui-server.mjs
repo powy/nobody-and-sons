@@ -367,8 +367,9 @@ const busyWith = ({ label }) => `another command is running (${label})`;
  * that leaves only stops the page; the command goes on and its file is completed.
  * @param {{formToken: import("./ui.mjs").FormToken, log: ReturnType<typeof actLog>}} sender what the answer's forms
  *   carry, and where the act is logged (RMT-R8)
+ * @param {string} [realToken] the one-time token of the offer this real run was started by (UI-R7)
  */
-const run = async (server, action, sender, response) => {
+const run = async (server, action, sender, response, realToken) => {
   const { formToken, log } = sender;
   const started = new Date();
   const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
@@ -388,6 +389,8 @@ const run = async (server, action, sender, response) => {
     const busy = admitRun(claim.running);
     return refuseForm(sender, busyWith(claim.running), busy.status, busy.page, response);
   }
+  // UI-R7, RMT-D25: only now: a real run refused above keeps its offer.
+  server.pending = new Map([...server.pending].filter(([token]) => token !== realToken));
   // RMT-R8: no act without its first line.
   const logged = log.start();
   if (!logged.ok) {
@@ -395,7 +398,7 @@ const run = async (server, action, sender, response) => {
     server.complain(`nbs ui: ${action.label} was not started, the log of remote acts can't be written: ${logged.why}`);
     return send(response, 500, refusalPage(500, "the log of remote acts can't be written: nothing was started"));
   }
-  // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
+  // UI-R7, PRV-D10: a real run that starts ends every other offer, whether a dry run offered it or not.
   if (!action.dryRun) server.pending = new Map();
   server.running = { label: action.label, started: startedText, stop: null, act: log.id };
   let result = null;
@@ -469,9 +472,8 @@ const runForm = (server, fields, sender, response) => {
   // UI-R7: the real run of a dry run only through the token that run's page carried, used up as it starts (kept when refused).
   if (fields.real !== undefined) {
     const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
-    server.pending = started.pending;
     if (!started.ok) return refuseForm(sender, started.error ?? busyWith(running), started.status, started.page ?? refusalPage(started.status, started.error), response);
-    return run(server, started.action, sender, response);
+    return run(server, started.action, sender, response, fields.real);
   }
   const admitted = admitRun(running);
   if (!admitted.ok) return refuseForm(sender, busyWith(running), admitted.status, admitted.page, response);
@@ -562,7 +564,8 @@ const pairRequest = async (server, caller, path, request, response) => {
     ? { ok: false, why: "the form is too long, or was cut off" }
     : await changeState(server, () => pairDevice(server.uiFolder, { code, login }, () => new Date(), record));
   if (paired.ok) return send(response, 303, "", { Location: "/", "Set-Cookie": deviceCookie(paired.secret) });
-  server.complain(`nbs ui: a device was not paired: ${paired.why}`);
+  // By reason: each wrong try is said, a caller that asks again and again is not.
+  complainOnceAMinute(server, `pair: ${paired.why}`, `nbs ui: a device was not paired: ${paired.why}`);
   return refuseRemote(server, caller, path, request, response);
 };
 
@@ -694,7 +697,7 @@ const route = async (server, request, response) => {
   return isStatic ? showStatic(path, response) : showPage(server, path, server.formToken, response);
 };
 
-// UI-F2: one failing request answers 500 and is reported in the terminal; it never stops the server.
+// UI-F2: one failing request answers 500 and is reported in the log (the terminal with --foreground); it never stops the server.
 const handle = (server) => async (request, response) => {
   if (isRemoteHost(request.headers.host, server.config.ui?.remote)) remoteAnswers.add(response);
   try {
