@@ -25,6 +25,7 @@
 - Coverage: `npm run test:coverage`
 - Base branch: `main`
 - CI runs the full suite on PRs: `<yes / no>`
+- Documents that are built or tested: `<none, or e.g. docs/api/** (generated pages), README.md (its examples run as tests)>`. The factory's director gives a branch that changes only documents (`docs/`, `.md`, `.txt`) the light check alone: when some are built or tested, leave them out of `documentPaths` in the director's settings, or set it to `[]`.
 
 ## Patterns
 - Architecture rules: `docs/architecture.md`
