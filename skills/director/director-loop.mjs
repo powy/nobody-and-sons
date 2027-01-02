@@ -3082,7 +3082,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // ROL-R16: an interrupted task goes on once the corrections are done, the repairs too: never beside one, nor while one waits for the
   // running sessions' end.
   const correcting = interruption.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
-  const resumed = parsedSettings.ok && !correcting && running.length < settings.maxConcurrentTasks ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
+  const resumed = parsedSettings.ok && !correcting && running.length < settings.allowedBuilders ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
   if (resumed === "started") return { state: "running", settings };
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
   // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt. Not one

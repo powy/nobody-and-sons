@@ -4308,6 +4308,33 @@ test("ROL-R16, DIR-R6: with several tasks running, all are interrupted; none goe
   stopAll(home);
 });
 
+test("ROL-R16, DIR-R16: interrupted tasks go on one at a time in the checkout once the proof of several builders is gone", () => {
+  const home = makeHome("interrupt-unproven", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "sleep", "sleep", "correct", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n");
+  step(home);
+  step(home);
+  for (const id of ["b", "c"]) waitSession(home, id);
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  rmSync(join(folder(home), "builders-proof.json"));
+  step(home);
+  waitSession(home, "b");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.deepEqual(results(home, "c"), ["interrupted"], "no second session in the checkout");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/b", "b's session keeps its branch");
+  process.kill(-taskState(home, "b").attempts.at(-1).pid, "SIGKILL");
+  settle(home, "b");
+  step(home);
+  assert.ok(isRunning(home, "c"), "c goes on once b's session has ended");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/c");
+  stopAll(home);
+});
+
 test("ROL-R16, DIR-R11: the full check of a task that ended in the same step is no part of an interrupted one's time limit", () => {
   const home = makeHome("interrupt-slow-check", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "done", "sleep"], settings: { maxConcurrentTasks: 2 } });
   step(home);
