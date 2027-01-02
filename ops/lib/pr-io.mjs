@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
 import { runLimited } from "./limited-run.ts";
-import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ghEditWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, withoutCredentials } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ghEditWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, usedReport, withoutCredentials } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -138,6 +138,7 @@ export const pullRequestsFromOneList = (config, project, gh, { timeoutMs } = {})
 /**
  * PRM-R2, PRM-D12: the branch's commits (oldest first) and the reports it adds, from the staging repo, counted from the
  * mailbox's main (the only main the branch can have merged): a stale origin/main in the checkout changes nothing.
+ * A report's text is null unless it is the one used (usedReport): the VM decides how many a branch adds.
  */
 const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch}`) => {
   const hasMain = inStaging(staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
@@ -152,18 +153,17 @@ const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch
       return { subject: subject.join("\t"), merge: parents.split(" ").filter(Boolean).length > 1 };
     });
   if (!hasMain) return { commits, reports: [] };
-  // -z: names as they are (no quoting of accented names); each report read whole, or the run stops (review).
+  // -z: names as they are (no quoting of accented names); the report used is read whole, or the run stops (review).
   const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/${base}...${at}`, "--", "docs/reports/"]);
   if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${cutValue(printable(failed(listed)))}`);
-  const reports = listed.stdout
-    .split("\0")
-    .filter((path) => path && !path.split("/").pop().startsWith("_"))
-    .map((path) => {
-      const shown = inStaging(staging, ["show", `${at}:${path}`]);
-      if (shown.status !== 0) throw new Error(`the report ${cutValue(printable(path))} can't be read: ${cutValue(printable(failed(shown)))}`);
-      return { path, text: shown.stdout };
-    });
-  return { commits, reports };
+  const paths = listed.stdout.split("\0").filter((path) => path && !path.split("/").pop().startsWith("_"));
+  const used = usedReport(paths);
+  const textOf = (path) => {
+    const shown = inStaging(staging, ["show", `${at}:${path}`]);
+    if (shown.status !== 0) throw new Error(`the report ${cutValue(printable(path))} can't be read: ${cutValue(printable(failed(shown)))}`);
+    return shown.stdout;
+  };
+  return { commits, reports: paths.map((path) => ({ path, text: path === used ? textOf(path) : null })) };
 };
 
 /**
