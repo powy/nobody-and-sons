@@ -1,9 +1,9 @@
 // Interface V1, pure part (spec docs/specs/UI-review-interface.md): request checks, security headers and the pages.
-// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return. Pure but for the
-// stylesheet's address in each page, read once from ops/static/ (RMT-D18).
+// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return. Pure but for the addresses
+// of the static files in each page, read once from ops/static/ (RMT-D18).
 import { timingSafeEqual } from "node:crypto";
 import { ago, diskWarnings, DISKS_STALE_HOURS, FUTURE_HOURS, gibOfBytes, HOUR_MS } from "./disk-warning.mjs";
-import { stylesheetAddress } from "./ui-static.ts";
+import { iconAddress, manifestAddress, stylesheetAddress, THEME_COLORS } from "./ui-static.ts";
 
 /** UI-R1, UI-Q3: the port nbs ui listens on unless --port says otherwise. */
 export const DEFAULT_UI_PORT = 8738;
@@ -24,7 +24,7 @@ const sessionCookie = (port) => `nbs_ui_${port}`;
  */
 export const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
+  "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'",
   "Cache-Control": "no-store",
   // UI-F10: not no-referrer: under it a browser sends its forms' POSTs with Origin: null, and UI-R6 refuses them.
   "Referrer-Policy": "same-origin",
@@ -110,10 +110,22 @@ export const pageHead = (title) =>
     "<!DOCTYPE html>",
     '<html lang="en"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<meta name="theme-color" media="(prefers-color-scheme: light)" content="${THEME_COLORS.light}">`,
+    `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="${THEME_COLORS.dark}">`,
     `<title>${escapeHtml(title)}</title>`,
     `<link rel="stylesheet" href="${stylesheetAddress()}">`,
     "</head><body>",
   ].join("\n");
+
+const HEAD_END = "</head>";
+/**
+ * RMT-R10: a page, or its beginning (pageHead), with the links that let a phone install the interface: for the remote
+ * name only, since a browser asks for a manifest without the launch cookie. The icon's link keeps the browser from asking
+ * for /favicon.ico, which would count as one more request of an unknown device (RMT-R12).
+ */
+export const withHomeScreenLinks = (html) =>
+  // The first one is the head's own: the title before it is made safe for HTML.
+  html.replace(HEAD_END, `<link rel="manifest" href="${manifestAddress()}">\n<link rel="icon" href="${iconAddress()}">\n${HEAD_END}`);
 
 /** A whole page. */
 export const page = (title, body) => `${pageHead(title)}${body}</body></html>`;

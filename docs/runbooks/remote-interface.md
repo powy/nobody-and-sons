@@ -79,6 +79,17 @@ On the phone, open the address it prints, ending in `/pair`, and type the code. 
 
 If `/pair` shows a 403 instead of the form, the interface doesn't accept the login, and never says why. Compare `ui.remote.logins` with the login Tailscale shows for the phone, check that the phone isn't tagged, or wait ten minutes: too many unknown cookies lock a login that long.
 
+### On the home screen
+Once the phone shows the interface, install it from the browser's menu: **Add to Home Screen** in Safari (behind the share button), **Install app** or **Add to Home screen** in Chrome. It then opens full screen, without an address bar, and still needs Tailscale connected.
+
+The first time, open it from its icon:
+- **The interface shows:** the app shares the browser's pairing. Nothing more to do.
+- **The form that asks for a code shows:** the app keeps its own cookies. Pair it as a device of its own, with a new code and another name: `nbs ui pair --name phone-app`, with `--actions` to let it act. Cutting the phone off (part 6) then means both names.
+
+Write which one it was in the spec's RMT-Q14, with the phone's system: no test can know it.
+
+Every factory's app has the same name and icon. With several, give each its own name when the phone asks for it, or rename it afterwards if the phone can.
+
 ## 6. Cut a phone off
 Lost or stolen, in this order:
 1. **From any browser:** in Tailscale's admin console, Machines page, remove the phone. It no longer reaches anything of the tailnet.
