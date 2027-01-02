@@ -45,9 +45,8 @@ export const runsAgain = (result) => result.status !== 0 && result.status !== EN
 
 // Also how a record already written is known as flaky (flakyLine): reworded, its line leaves the review copy.
 const FLAKY_RUN = "at its second run: flaky";
-const FLAKY = `full check: passed ${FLAKY_RUN}`;
-/** CHK-D7: what the log, the checks record and the review copy say of a check that passed at its second run. */
-export const flakyNote = (firstLog) => `${FLAKY} (the first run's log: ${firstLog})`;
+/** CHK-D7: what the log, the checks record and the review copy say of a check that passed at its second run; `check`: its name. */
+export const flakyNote = (firstLog, check = "full check") => `${check}: passed ${FLAKY_RUN} (the first run's log: ${firstLog})`;
 /** CHK-D7: what the checks record says of a check that failed at both runs. */
 export const failedTwiceNote = (firstLog, log) => `full check: failed at both its runs (logs: ${firstLog}, then ${log})`;
 /** CHK-D7: a checks record's note when it is a flaky pass's, else undefined. */
@@ -60,8 +59,10 @@ export const reviewCopyLine = (note) => (note?.includes(RECHECKED) ? note : flak
 export const UNCHECKED = "not run since the refresh";
 /** CHK-D8: what its checks record says until then. */
 export const UNCHECKED_NOTE = `full check: ${UNCHECKED}`;
+/** The part of a flaky pass's note that says so, for a branch that pass covers; undefined for any other note. */
+export const flakyPart = (note) => (flakyLine(note) === undefined ? undefined : note.slice(note.indexOf(FLAKY_RUN)));
 /** CHK-D8: what the checks record says of a branch covered by the pass of `branch`, above it; `note`: that pass's own, whose flakiness it keeps. */
-export const throughNote = (branch, note) => `full check: passed through ${branch}${flakyLine(note) === undefined ? "" : ` ${note.slice(note.indexOf(FLAKY_RUN))}`}`;
+export const throughNote = (branch, note) => `full check: passed through ${branch}${flakyPart(note) === undefined ? "" : ` ${flakyPart(note)}`}`;
 /** CHK-D8: what the checks record says of a branch not run itself, above the lowest one that fails. */
 export const belowFailsNote = (branch) => `full check: not run: ${branch}, below it, fails`;
 

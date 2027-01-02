@@ -6835,3 +6835,395 @@ test("ROL-R20, DIR-R5: the limit holds no fill: unreviewedLimit does; the items 
   assert.equal(taskState(home, "b1"), undefined);
   assert.equal(directorStatus(home).waiting, "1 branch unmerged (limit 1)");
 });
+
+// CHK-D10: a project's big tests (suiteCommand), one run at a time in their queue.
+/** The big tests: each run says its start and its end, with its commit; it waits for ~/go, a file the test makes. */
+const SUITE_HELD = 'echo "start $(git rev-parse HEAD)" >> "$HOME/suites.ran"; while [ ! -f "$HOME/go" ]; do sleep 0.1; done; echo "end $(git rev-parse HEAD)" >> "$HOME/suites.ran"';
+const SUITE_RECORD = 'echo "start $(git rev-parse HEAD)" >> "$HOME/suites.ran"';
+const suitesRan = (home) => (existsSync(join(home, "suites.ran")) ? readFileSync(join(home, "suites.ran"), "utf8").split("\n").filter(Boolean) : []);
+const suiteStarts = (home) => suitesRan(home).filter((line) => line.startsWith("start ")).map((line) => line.slice("start ".length));
+const letSuitesEnd = (home) => writeFileSync(join(home, "go"), "");
+const suiteRecordOf = (home, name) => {
+  const path = join(folder(home), "suites", "feat", `${name}.json`);
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+};
+const isSuiteRunning = (home) => directorStatus(home).suite?.running !== undefined;
+/** Steps until no run of the big tests is under way: what the last one printed. */
+const settleSuite = (home) => {
+  for (let index = 0; index < 40; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    const result = step(home);
+    if (!isSuiteRunning(home)) return result;
+  }
+  assert.fail("the big tests still run");
+};
+/** A home whose chains are left only when nothing more of them can start. */
+const suiteHome = (name, { roadmap = STACK_OF_TWO, settings = {}, ...rest } = {}) => makeHome(name, { roadmap, settings: { checkCommand: "true", slicesPerTurn: 9, ...settings }, ...rest });
+
+test("CHK-D10: when no task can start, a stack's big tests run once, on its top, in a clean copy: a pass for every branch, each at its own tip, never run again", () => {
+  const home = suiteHome("suite-stack", { settings: { suiteCommand: `test ! -e leftover.txt && ${SUITE_RECORD}` } });
+  buildAll(home, ["a", "b"]);
+  assert.ok(statSync(join(folder(home), "suites")).isDirectory(), "the folder is there before any run");
+  assert.deepEqual(suitesRan(home), [], "b went first");
+  const calls = sessionCount(home);
+  assert.match(step(home).stdout, /b: the big tests of feat\/b at [0-9a-f]{12}, for its stack \(feat\/a, feat\/b\)/);
+  assert.match(settleSuite(home).stdout, /b: the big tests passed/);
+  const [aTip, bTip] = ["feat/a", "feat/b"].map((branch) => mailboxTip(home, branch));
+  assert.deepEqual(suiteStarts(home), [bTip]);
+  const [a, b] = [suiteRecordOf(home, "a"), suiteRecordOf(home, "b")];
+  assert.deepEqual([b.sha, b.state, b.note], [bTip, "passed", "suite: passed"]);
+  assert.deepEqual([a.sha, a.state, a.note], [aTip, "passed", `suite: passed through feat/b at ${b.at}`]);
+  assert.ok(existsSync(b.log), b.log);
+  assert.doesNotMatch(git(shop(home), "worktree", "list"), /nbs-full-check/, "its copy removed");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  step(home);
+  assert.equal(suiteStarts(home).length, 1, "nothing lacks a pass");
+  assert.deepEqual(directorStatus(home).suite, { when: "stack", waiting: [] });
+  assert.equal(sessionCount(home), calls, "no session");
+  // A branch that moved has no pass any more.
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  step(home);
+  settleSuite(home);
+  assert.deepEqual(suiteStarts(home).slice(1), [mailboxTip(home, "feat/b")]);
+});
+
+test("CHK-D10: without a suiteCommand, nothing of it happens", () => {
+  const home = suiteHome("suite-none");
+  buildAll(home, ["a", "b"]);
+  step(home);
+  for (const name of ["suites", "suite-queue.json"]) assert.equal(existsSync(join(folder(home), name)), false, name);
+  assert.equal("suite" in directorStatus(home), false);
+});
+
+test("CHK-D10: leaving a chain, its stack's big tests run first; the next task and a correction wait for their end, and it is said", () => {
+  const home = suiteHome("suite-leaving", { roadmap: `${STACK_OF_TWO}- z: Other\n`, modes: ["done", "done", "correct", "done"], settings: { suiteCommand: SUITE_HELD } });
+  buildAll(home, ["a", "b"]);
+  step(home);
+  waitFor(() => suiteStarts(home).length === 1, "the big tests");
+  assert.equal(directorStatus(home).suite.running.branch, "feat/b");
+  writeCorrection(home, "20270102T100000Z", "b");
+  assert.match(step(home).stdout, /the big tests of feat\/b run since .*: nothing starts before their end/);
+  assert.deepEqual([taskState(home, "z"), taskState(home, "b").state], [undefined, "done"]);
+  letSuitesEnd(home);
+  settleSuite(home);
+  step(home);
+  assert.equal(taskState(home, "b").state, "running", "the correction goes first");
+  settle(home, "b");
+  for (let index = 0; index < 20 && taskState(home, "z") === undefined; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    step(home);
+  }
+  assert.equal(suiteStarts(home).at(-1), mailboxTip(home, "feat/b"), "the corrected tip, before z");
+  assert.equal(settle(home, "z").state, "done");
+});
+
+test("CHK-D10: idle: a task that can start goes first; the big tests run once none can", () => {
+  const home = suiteHome("suite-idle", { roadmap: `${STACK_OF_TWO}- z: Other\n- stop\n`, settings: { suiteCommand: SUITE_RECORD, suiteWhen: "idle" } });
+  buildAll(home, ["a", "b", "z"]);
+  assert.deepEqual(suitesRan(home), []);
+  step(home);
+  settleSuite(home);
+  step(home);
+  settleSuite(home);
+  assert.deepEqual(suiteStarts(home), ["feat/b", "feat/z"].map((branch) => mailboxTip(home, branch)), "above a stop line");
+});
+
+test("CHK-D10: while the quota holds the next task, the big tests run: they cost none", () => {
+  const home = suiteHome("suite-quota", { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: SUITE_RECORD, suiteWhen: "idle" } });
+  buildAll(home, ["a"]);
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  appendFileSync(join(sessions, readdirSync(sessions).filter((name) => name.endsWith("-a.jsonl")).at(-1)), `${event("allowed", 0.95)}\n`);
+  assert.match(step(home).stdout, /z waits for the quota gate/);
+  settleSuite(home);
+  assert.deepEqual(suiteStarts(home), [mailboxTip(home, "feat/a")]);
+});
+
+test("CHK-D10: without a proof that had them beside, no run starts while a session works", () => {
+  const home = suiteHome("suite-session", { roadmap: "- a: First\n- z: Other\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_RECORD, suiteWhen: "idle" } });
+  buildAll(home, ["a"]);
+  for (let index = 0; index < 3; index += 1) step(home);
+  assert.equal(taskState(home, "z").state, "running");
+  assert.equal(isSuiteRunning(home), false);
+  assert.deepEqual(suitesRan(home), []);
+  stopAll(home);
+});
+
+test("CHK-D10: big tests whose record can't be written hold no other item", () => {
+  const home = suiteHome("suite-unrecorded", { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: SUITE_RECORD } });
+  // A file where the suites folder goes.
+  writeFileSync(join(folder(home), "suites"), "not a folder\n");
+  buildAll(home, ["a"]);
+  step(home);
+  assert.match(settleSuite(home).stdout, /a: the big tests could not be judged, tried again after .*: their record could not be written/);
+  step(home);
+  assert.equal(taskState(home, "z")?.state, "running");
+  settle(home, "z");
+});
+
+test("CHK-D10: branch: every delivered branch at its own tip, never two runs at a time; asked: none", () => {
+  const home = suiteHome("suite-branch", { settings: { suiteCommand: `${SUITE_RECORD}; sleep 0.5; echo "end $(git rev-parse HEAD)" >> "$HOME/suites.ran"`, suiteWhen: "branch" } });
+  buildAll(home, ["a", "b"]);
+  for (let index = 0; index < 2; index += 1) {
+    step(home);
+    settleSuite(home);
+  }
+  const [aTip, bTip] = ["feat/a", "feat/b"].map((branch) => mailboxTip(home, branch));
+  assert.deepEqual(suitesRan(home), [`start ${aTip}`, `end ${aTip}`, `start ${bTip}`, `end ${bTip}`]);
+  assert.equal(suiteRecordOf(home, "a").note, "suite: passed");
+  const asked = suiteHome("suite-asked", { settings: { suiteCommand: SUITE_RECORD, suiteWhen: "asked" } });
+  buildAll(asked, ["a", "b"]);
+  step(asked);
+  assert.deepEqual(suitesRan(asked), []);
+  assert.ok(existsSync(join(folder(asked), "suites")), "nbs pr then says: not run");
+});
+
+test("CHK-D10: a failure, after a second run, is recorded for the branch it ran on and said; it holds no item, and that tip isn't run again", () => {
+  const home = suiteHome("suite-fails", { roadmap: `${STACK_OF_TWO}- stop\n- c: Third\n  - after: b\n`, settings: { suiteCommand: `${SUITE_RECORD}; exit 3` } });
+  buildAll(home, ["a", "b"]);
+  step(home);
+  assert.match(settleSuite(home).stdout, /b: the big tests failed/);
+  const bTip = mailboxTip(home, "feat/b");
+  assert.deepEqual(suiteStarts(home), [bTip, bTip], "twice, and no more");
+  const record = suiteRecordOf(home, "b");
+  assert.deepEqual([record.sha, record.state], [bTip, "failed"]);
+  assert.match(record.note, /^suite: failed at both its runs \(exit 3; logs: .*, then .*\)$/);
+  assert.equal(suiteRecordOf(home, "a"), undefined, "nothing known of the branches below");
+  assert.deepEqual(directorStatus(home).suite.failed.map(({ branch, tip }) => [branch, tip]), [["feat/b", bTip]]);
+  writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_TWO}- c: Third\n  - after: b\n`);
+  step(home);
+  assert.equal(taskState(home, "c").base, "feat/b", "builders stack further all the same");
+  settle(home, "c");
+  assert.equal(suiteStarts(home).length, 2);
+});
+
+test("CHK-D10: big tests that pass at their second run are a pass, said flaky", () => {
+  const home = suiteHome("suite-flaky", { roadmap: "- a: First\n", settings: { suiteCommand: `${SUITE_RECORD}; [ -f "$HOME/tried" ] || { touch "$HOME/tried" untracked.txt; exit 1; }; test ! -f untracked.txt` } });
+  buildAll(home, ["a"]);
+  step(home);
+  settleSuite(home);
+  assert.equal(suiteRecordOf(home, "a").state, "passed", "the second run has a clean copy too");
+  assert.match(suiteRecordOf(home, "a").note, /^suite: passed at its second run: flaky \(the first run's log: .*\)$/);
+});
+
+test("CHK-R5, CHK-D10: big tests their environment stops (75) record nothing, hold no item, and are tried again an hour later", () => {
+  const home = suiteHome("suite-env", { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: `${SUITE_RECORD}; exit 75` } });
+  buildAll(home, ["a"]);
+  step(home);
+  assert.match(settleSuite(home).stdout, /a: the big tests could not be judged, tried again after .*: its environment failed \(exit 75\)/);
+  assert.equal(suiteRecordOf(home, "a"), undefined);
+  step(home);
+  assert.equal(taskState(home, "z").state, "running");
+  settle(home, "z");
+  const queuePath = join(folder(home), "suite-queue.json");
+  const queue = JSON.parse(readFileSync(queuePath, "utf8"));
+  assert.equal(suiteStarts(home).length, 1);
+  writeFileSync(queuePath, JSON.stringify({ entries: queue.entries.map((entry) => ({ ...entry, notBefore: new Date(0).toISOString() })) }));
+  step(home);
+  settleSuite(home);
+  assert.equal(suiteStarts(home).length, 2, "its hour over");
+});
+
+test("CHK-D10: past suiteHours the run is ended, with all it started, and is a failure", () => {
+  // 0.001 hour: 3.6 s.
+  const home = suiteHome("suite-timeout", { roadmap: "- a: First\n", settings: { suiteHours: 0.001, suiteCommand: `${SUITE_RECORD}; sleep 50 & echo $! > "$HOME/sleeper.pid"; wait` } });
+  buildAll(home, ["a"]);
+  step(home);
+  assert.match(settleSuite(home).stdout, /a: the big tests failed: ended at its time limit, 0\.001 h/);
+  assert.match(suiteRecordOf(home, "a").note, /ended at its time limit, 0\.001 h/);
+  assert.equal(suiteStarts(home).length, 1, "no second run");
+  assert.ok(hasEnded(home, "sleeper.pid"));
+});
+
+test("CHK-D10: a run is ended when a branch it covers is merged: nothing is recorded, what is left is run again", () => {
+  const home = suiteHome("suite-merged", { settings: { suiteCommand: `${SUITE_RECORD}; [ ! -f "$HOME/merged" ] || exit 0; touch "$HOME/merged"; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; sleep 50` } });
+  buildAll(home, ["a", "b"]);
+  step(home);
+  assert.match(settleSuite(home).stdout, /b: the big tests are ended: a branch they cover was merged meanwhile/);
+  assert.deepEqual([suiteRecordOf(home, "a"), suiteRecordOf(home, "b")], [undefined, undefined]);
+  step(home);
+  settleSuite(home);
+  assert.equal(suiteRecordOf(home, "b").state, "passed");
+  assert.equal(suiteRecordOf(home, "a"), undefined, "merged");
+});
+
+test("CHK-D10: a stop ends the run at once; its entry stays in the queue and runs at the next start", () => {
+  const home = suiteHome("suite-stop", { roadmap: "- a: First\n", settings: { suiteCommand: `echo $$ > "$HOME/suite.pid"; ${SUITE_HELD}` } });
+  buildAll(home, ["a"]);
+  step(home);
+  waitFor(() => suiteStarts(home).length === 1, "the big tests");
+  const started = Date.now();
+  stopAll(home);
+  assert.ok(Date.now() - started < 30_000);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.ok(hasEnded(home, "suite.pid"));
+  assert.equal(suiteRecordOf(home, "a"), undefined);
+  rmSync(join(folder(home), ".nbs-stop-requested"));
+  letSuitesEnd(home);
+  step(home);
+  settleSuite(home);
+  assert.equal(suiteRecordOf(home, "a").state, "passed");
+});
+
+test("CHK-D10: a run whose watcher died says nothing of the code: what it started is ended, and it is tried again later", () => {
+  const home = suiteHome("suite-lost", { roadmap: "- a: First\n", settings: { suiteCommand: `echo $$ > "$HOME/suite.pid"; ${SUITE_RECORD}; sleep 50 & wait` } });
+  buildAll(home, ["a"]);
+  step(home);
+  waitFor(() => suiteStarts(home).length === 1, "the big tests");
+  const { entries } = JSON.parse(readFileSync(join(folder(home), "suite-queue.json"), "utf8"));
+  // The watcher says the command's process group just after starting it.
+  spawnSync("sleep", ["1"]);
+  process.kill(entries[0].run.pid, "SIGKILL");
+  assert.match(settleSuite(home).stdout, /a: the big tests could not be judged, tried again after .*: it ended without an answer/);
+  waitFor(() => hasEnded(home, "suite.pid"), "what it ran");
+  assert.equal(suiteRecordOf(home, "a"), undefined);
+});
+
+/** DIR-R16: the proof of `builders` full checks with these big tests beside them. */
+const proveBeside = (home, builders, suiteCommand) => {
+  const pass = { result: "pass", exit: 0, seconds: 1, log: "x.log" };
+  const proof = proofRecord({ at: new Date(Date.now() - 60_000), commit: "a".repeat(40), builders, command: "true", suiteCommand, single: pass, runs: Array(builders).fill(pass), suite: pass, lowestFreeMemoryBytes: 1, highestLoad: 1 });
+  writeFileSync(join(folder(home), "builders-proof.json"), JSON.stringify({ proofs: [proof] }));
+};
+const TWO_CHAINS = "- a: First\n  - areas: a\n- z: Other\n  - areas: z\n- y: Third\n  - areas: y\n";
+
+test("CHK-D10, DIR-R16: the big tests run while sessions work only once the builders' proof had them beside; no task waits for them then", () => {
+  const beside = suiteHome("suite-beside", { roadmap: "- a: First\n  - areas: a\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_HELD, maxConcurrentTasks: 2 } });
+  proveBeside(beside, 2, SUITE_HELD);
+  buildAll(beside, ["a"]);
+  writeFileSync(join(folder(beside), "roadmap.md"), TWO_CHAINS);
+  for (let index = 0; index < 3; index += 1) step(beside);
+  waitFor(() => suiteStarts(beside).length === 1, "the big tests beside the sessions");
+  assert.deepEqual(["z", "y"].map((id) => taskState(beside, id)?.state), ["running", "running"]);
+  assert.ok(isSuiteRunning(beside));
+  letSuitesEnd(beside);
+  settleSuite(beside);
+  assert.equal(suiteRecordOf(beside, "a").state, "passed");
+  stopAll(beside);
+
+  const apart = suiteHome("suite-apart", { roadmap: "- a: First\n  - areas: a\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_HELD, maxConcurrentTasks: 2 } });
+  buildAll(apart, ["a"]);
+  writeFileSync(join(folder(apart), "roadmap.md"), TWO_CHAINS);
+  step(apart);
+  waitFor(() => suiteStarts(apart).length === 1, "the big tests");
+  step(apart);
+  assert.deepEqual(["z", "y"].map((id) => taskState(apart, id)), [undefined, undefined], "two builders proven, not with the big tests: they keep their turn between tasks");
+  letSuitesEnd(apart);
+  stopAll(apart);
+});
+
+test("CHK-D10, DIR-R16: one builder whose proof of two had the big tests beside: they run while its session works", () => {
+  const home = suiteHome("suite-beside-one", { roadmap: "- a: First\n- z: Other\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_HELD } });
+  proveBeside(home, 2, SUITE_HELD);
+  buildAll(home, ["a"]);
+  step(home);
+  step(home);
+  waitFor(() => suiteStarts(home).length === 1, "the big tests");
+  assert.equal(taskState(home, "z").state, "running");
+  letSuitesEnd(home);
+  stopAll(home);
+});
+
+test("CHK-D10, DIR-R16: a proof of several builders, which runs the big tests too, waits for the run under way", () => {
+  const home = suiteHome("suite-proof", { roadmap: "- a: First\n", settings: { suiteCommand: SUITE_HELD } });
+  // One builder asked: the proof there lets the big tests run beside its session.
+  proveBeside(home, 2, SUITE_HELD);
+  buildAll(home, ["a"]);
+  step(home);
+  waitFor(() => suiteStarts(home).length === 1, "the big tests");
+  askProof(home, 2);
+  assert.match(step(home).stdout, /the proof of 2 builders waits for the big tests to end/);
+  assert.ok(existsSync(requestOf(home)));
+  assert.equal(suiteStarts(home).length, 1);
+  letSuitesEnd(home);
+  settleSuite(home);
+  step(home);
+  assert.equal(existsSync(requestOf(home)), false);
+  const [proof] = proofsOf(home).proofs;
+  assert.deepEqual([proof.commit, proof.suite.result], [mailboxTip(home, "main"), "pass"], "a proof of its own, the big tests beside");
+});
+
+test("CHK-D10, DSK-R2, ROL-R18: a full disk or a pause starts no run; a dry run says it and runs none", () => {
+  const home = suiteHome("suite-held", { roadmap: "- a: First\n", settings: { suiteCommand: SUITE_RECORD } });
+  buildAll(home, ["a"]);
+  assert.match(run(home, "--dry-run", "--once", "shop").stdout, /\(dry run\) a: would run the big tests of feat\/a/);
+  writeFileSync(join(home, "free.bytes"), "1000");
+  step(home);
+  rmSync(join(home, "free.bytes"));
+  writeFileSync(join(folder(home), ".nbs-pause-requested"), "");
+  step(home);
+  assert.deepEqual(suitesRan(home), []);
+  rmSync(join(folder(home), ".nbs-pause-requested"));
+  step(home);
+  settleSuite(home);
+  assert.equal(suiteStarts(home).length, 1);
+});
+
+test("CHK-D10, DSK-R1: a run that ends on a full disk: the cleanup that may free it runs at each step, and once the queue can be written the loop goes on", async () => {
+  const home = suiteHome("suite-disk-full", { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: SUITE_HELD } });
+  buildAll(home, ["a"]);
+  const { child, output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "200" });
+  const until = async (condition, what) => {
+    for (const deadline = Date.now() + 30_000; !condition(); await delay(100)) assert.ok(Date.now() < deadline, `timed out: ${what}\n${output.stdout}`);
+  };
+  // A folder in the place of the loop's temporary file: no file of the director's folder can be written whole.
+  const unwritable = join(folder(home), `.nbs-write-${child.pid}.tmp`);
+  const prunes = () => readFileSync(join(home, "docker.calls"), "utf8").split("\n").filter((call) => call.startsWith("image prune")).length;
+  try {
+    await until(() => suiteStarts(home).length === 1 && /a: the big tests of feat\/a at/.test(output.stdout), "the big tests");
+    mkdirSync(unwritable);
+    const before = prunes();
+    letSuitesEnd(home);
+    await until(() => prunes() >= before + 2, "the cleanup, step after step");
+    assert.equal(taskState(home, "z"), undefined);
+    rmSync(unwritable, { recursive: true });
+    await until(() => taskState(home, "z") !== undefined, "the next task");
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+});
+
+test("CHK-D10: a run whose command is no longer the project's is ended, nothing recorded, and holds no task", () => {
+  for (const suiteCommand of [null, `${SUITE_RECORD}; exit 0`]) {
+    const home = suiteHome(`suite-command-${suiteCommand === null ? "removed" : "changed"}`, { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: `echo $$ > "$HOME/suite.pid"; ${SUITE_HELD}` } });
+    buildAll(home, ["a"]);
+    step(home);
+    waitFor(() => suiteStarts(home).length === 1, "the big tests");
+    const settings = JSON.parse(readFileSync(join(folder(home), "settings.json"), "utf8"));
+    writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ ...settings, suiteCommand }));
+    assert.match(step(home).stdout, /a: the big tests are ended: suiteCommand is no longer the command they run/);
+    assert.ok(hasEnded(home, "suite.pid"));
+    assert.equal(suiteRecordOf(home, "a"), undefined);
+    step(home);
+    if (suiteCommand !== null) {
+      settleSuite(home);
+      assert.equal(suiteRecordOf(home, "a").kind, suiteCommand, "run again with the new command");
+      step(home);
+    }
+    assert.ok(taskState(home, "z"), "the next task starts");
+    settle(home, "z");
+  }
+});
+
+test("CHK-D10: what the big tests leave running when they end by themselves is ended before their second run", () => {
+  const leaves = `${SUITE_RECORD}; if [ -f "$HOME/left.pid" ]; then ! kill -0 "$(cat "$HOME/left.pid")"; exit; fi; sleep 50 > /dev/null 2>&1 & echo $! > "$HOME/left.pid"; exit 1`;
+  const home = suiteHome("suite-leftovers", { roadmap: "- a: First\n", settings: { suiteCommand: leaves } });
+  buildAll(home, ["a"]);
+  step(home);
+  settleSuite(home);
+  assert.ok(hasEnded(home, "left.pid"));
+  assert.match(suiteRecordOf(home, "a").note, /^suite: passed at its second run: flaky/);
+});
+
+test("CHK-D10, DIR-R16: two builders proven without the big tests, one working and nothing else to start: no run starts beside it", () => {
+  const home = suiteHome("suite-guard", { roadmap: "- a: First\n  - areas: a\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_RECORD, suiteWhen: "idle", maxConcurrentTasks: 2 } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n  - areas: a\n- z: Other\n  - areas: z\n");
+  step(home);
+  assert.match(step(home).stdout, /nothing left: .*1 running/);
+  assert.equal(taskState(home, "z").state, "running");
+  assert.equal(isSuiteRunning(home), false);
+  assert.deepEqual(suitesRan(home), []);
+  stopAll(home);
+});

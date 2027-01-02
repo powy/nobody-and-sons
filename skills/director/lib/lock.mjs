@@ -1,12 +1,10 @@
 // One process at a time, by a lock file naming its holder: the loop's (DIR-S2b) and the full check's helper's (CHK-D6). I/O.
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { bootId, identityOf, readStat } from "./proc.mjs";
+import { bootId, identityOf, readStat, sleep } from "./proc.mjs";
 import { isSameProcess } from "./process.mjs";
 
 /** Whether a process (the lock's holder) is the one recorded: same boot, same start, not a zombie. */
 const processAlive = (holder) => isSameProcess(holder, readStat(holder.pid), bootId());
-
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
  * The lock file at `path` taken until this process exits: null, or who keeps it from us: { pid }, or {} when another took
