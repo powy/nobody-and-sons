@@ -69,6 +69,7 @@ const LOOP_SCRIPTS = [
   "lib/interruptions.mjs",
   "lib/lock.mjs",
   "lib/merged.mjs",
+  "lib/pause.mjs",
   "lib/proc.mjs",
   "lib/process.mjs",
   "lib/quota.mjs",
