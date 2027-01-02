@@ -9,7 +9,7 @@ Do the parts in order: each one is safe to stop after.
 ## 1. The tailnet
 In Tailscale's admin console:
 1. **DNS page:** turn on MagicDNS, then HTTPS Certificates. The certificate puts the machine's name and the tailnet's in a public list for good (RMT-Q6). It tells that the machine exists, not how to reach it. If the name says too much, rename the machine first.
-2. **Access controls:** let only your own devices reach the host. A new tailnet lets every device reach every other, and access adds up: a narrow rule changes nothing while the wide one is there. Replace the wide one (`"src": ["*"], "dst": ["*"]`) with:
+2. **Access controls:** let only your own devices reach the host. A new tailnet lets every device reach every other, and access adds up: a narrow rule changes nothing while the wide one is there. Remove the wide one, `"src": ["*"], "dst": ["*"]` under `grants` or `"src": ["*"], "dst": ["*:*"]` under `acls` (look in both), and write:
 
    ```
    "grants": [
@@ -40,9 +40,10 @@ nbs ui serve --dry-run
 nbs ui serve
 ```
 
-The dry run prints the one command it would run, or why it stops. Running it again changes nothing. Three stops need you:
-- **You are not Tailscale's operator.** Run the line it prints, once: `sudo tailscale set --operator=$USER`. It lasts, and lets any program you run change this machine's Tailscale, Funnel included. Part 8 takes it back; the entry stays without it.
-- **Funnel is on for this name.** Run the line it prints. What was served there goes with it.
+The dry run prints the one command it would run, or why it stops. Running it again changes nothing. Four cases need you:
+- **You are not Tailscale's operator.** Run the line it prints, once: `sudo tailscale set --operator=$USER`. There is one operator: if the message names another account, the line takes the right from it. The right lasts, and lets any program you run change everything of this machine's Tailscale: Funnel, its tailnet, and Tailscale SSH, which may give root. Once the first check (part 4) passes, take it back: part 8, step 4. The entry stays without it; only a later change needs it again.
+- **Funnel is on for this name.** Run the line it prints. What was served there goes with it. To keep it, for your tailnet only, run its own `sudo tailscale serve --bg …` again instead, with the same port, path and target: that turns Funnel off on the port.
+- **Tailscale refuses although you are its operator.** While Serve also gives out a folder or a Unix socket, on any port, only root may change it. The dry run can't foresee it. Run the `sudo` line it prints.
 - **Port 443 already serves something else.** Move it to another port. Another path of the same address isn't enough: its pages would pass for the interface's.
 
 If HTTPS is still off in the tailnet, `tailscale` prints a link that turns it on, and waits.
@@ -62,14 +63,21 @@ From another device of the tailnet under your login, a computer or the phone, op
 The first time, write the answer in the spec's RMT-Q1: no test can know it, since none joins a tailnet.
 
 ## 5. Pair a phone
-On the host:
+On the host, one of these two. To read only:
 
 ```
-nbs ui pair --name phone              # to read only
-nbs ui pair --name phone --actions    # to start and stop things too
+nbs ui pair --name phone
+```
+
+To start and stop things too:
+
+```
+nbs ui pair --name phone --actions
 ```
 
 On the phone, open the address it prints, ending in `/pair`, and type the code. It works once, for ten minutes. The phone then shows the interface, and `nbs ui devices` lists it. A device not seen for 90 days must be paired again.
+
+If `/pair` shows a 403 instead of the form, the interface doesn't accept the login, and never says why. Compare `ui.remote.logins` with the login Tailscale shows for the phone, check that the phone isn't tagged, or wait ten minutes: too many unknown cookies lock a login that long.
 
 ## 6. Cut a phone off
 Lost or stolen, in this order:
@@ -83,13 +91,13 @@ A phone you only stop using: step 2, then step 1.
 If `nbs ui` or `nbs factory update` says that another program holds the interface's port, a program of another account may have received what your devices sent, their pairing included. Before you start the service again:
 1. `nbs ui serve --off`.
 2. Find the program and stop it: `sudo ss -ltnp 'sport = :8738'`.
-3. Unpair every device: `nbs ui devices`, then `nbs ui unpair <name>` for each.
+3. Unpair every device: `nbs ui devices`, then `nbs ui unpair <name>` for each. Then run `nbs ui pair` once and don't use its code: it ends any earlier one, which the program may hold.
 4. `nbs factory update`, `nbs ui serve`, then pair your devices again with new codes.
 
 ## 8. Turn remote access off
 1. `nbs ui serve --off` (`--dry-run` shows it first). It removes the interface's entry and leaves any other.
 2. Remove `ui.remote` from the host's file, then `nbs factory update`. The interface no longer knows the tailnet's name.
 3. Devices stay paired, and would be back with the key: `nbs ui unpair <name>` for each one you don't want back.
-4. Take back the operator right: `sudo tailscale set --operator=`. Do it last, since `--off` needs it. To keep remote access without leaving that right, do this step alone.
+4. Take back the operator right: `sudo tailscale set --operator=`, with the earlier account's name after the `=` if there was one. Do it last, since `--off` needs the right. To keep remote access without leaving that right, do this step alone.
 
-Before you rename the machine in the tailnet, do step 1: Tailscale keeps the entry under the old name, where `--off` no longer finds it. Then change `ui.remote.name`, and do parts 3 to 5 again: a phone's pairing is tied to the name.
+Before you rename the machine in the tailnet, do step 1: Tailscale keeps the entry under the old name, where `--off` no longer finds it. Then change `ui.remote.name`, run `nbs factory update`, unpair each device (its cookie belongs to the old name), and do parts 3 to 5 again.
