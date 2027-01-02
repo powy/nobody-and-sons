@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { receiverFilterArgs } from "./copy-filters.mjs";
@@ -81,6 +81,18 @@ test("VM-Q8: a top-level .git that is a file (pointing elsewhere) is left out of
   assert.equal(copy(source, dest, true).status, 0);
   assert.ok(existsSync(join(dest, "goals.md")));
   assert.ok(!existsSync(join(dest, ".git")));
+});
+
+test("ROL-R4: the delivered records of the director's folder reach its copy, as its task files do", () => {
+  const source = hostileFolder("delivered");
+  for (const folder of ["tasks", "delivered"]) {
+    mkdirSync(join(source, folder));
+    writeFileSync(join(source, folder, "login.json"), `{"id":"login","in":"${folder}"}\n`);
+  }
+  const dest = join(scratch, "delivered", "copy");
+  const result = copy(source, dest, true);
+  assert.equal(result.status, 0, result.stderr);
+  for (const folder of ["tasks", "delivered"]) assert.equal(readFileSync(join(dest, folder, "login.json"), "utf8"), `{"id":"login","in":"${folder}"}\n`);
 });
 
 // A hostile sender: a stand-in for ssh runs the remote rsync with its own rule first ("+ *": send everything), so
