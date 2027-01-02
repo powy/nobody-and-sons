@@ -59,7 +59,7 @@ Update it after each piece of work, so an interruption loses nothing. **Commit t
 
 ### Committing the folder
 In `~/director/<repo>/` (never `git add -A`: the user may have changed something while you worked):
-1. `git status --porcelain`, ignoring the `.nbs-*` files (nbs's: the stop request and your answer, never committed). A change of `goals.md` is always the user's (you never edit it), whenever it shows up; so is a file you never write. Commit them first, alone, by name: `git add -- <files> && git commit -m "changed from outside (by the user): <files>, seen <UTC time>"`.
+1. `git status --porcelain`, ignoring the `.nbs-*` files (nbs's: the stop request, your answer to it and the pause request; never committed). A change of `goals.md` is always the user's (you never edit it), whenever it shows up; so is a file you never write. Commit them first, alone, by name: `git add -- <files> && git commit -m "changed from outside (by the user): <files>, seen <UTC time>"`.
 2. Then your own files, by name: `git add -- progress.md <your other files> && git commit -m "<what changed: task started, done, parked, a decision>"`. Nothing to commit: skip it.
 If the user answered under "Blocked" in `progress.md` while you were editing it, your commit carries both: say "with the user's answer to <item>" in its message.
 Never push this repo, never add a remote, never rewrite its history. Read it in the VM (`git log` there): never run git in its copy on the host (VM-R14, known limit). Its sections:
