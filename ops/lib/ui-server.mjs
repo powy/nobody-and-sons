@@ -338,7 +338,7 @@ const changeState = (server, change) => {
  */
 const actLog = (server, { name: device, login }, { what, project }) => {
   const id = randomBytes(8).toString("hex");
-  const write = (result) => changeState(server, () => appendAct(server.devices, { id, time: new Date().toISOString(), device, login, what, project, result }));
+  const write = (result) => changeState(server, () => appendAct(server.uiFolder, { id, time: new Date().toISOString(), device, login, what, project, result }));
   const end = (result) => {
     const written = write(result);
     if (!written.ok) server.complain(`nbs ui: an act's result is not in the log of remote acts (${what}: ${result}): ${written.why}`);
@@ -514,7 +514,7 @@ const showStatic = (path, response) => {
 
 /** RMT-R8: writes a line of the refusals' file. Any caller can cause one: that it can't be written is said once a minute at most. */
 const writeRefusal = (server, line) => {
-  const written = changeState(server, () => appendRefusal(server.devices, { time: new Date().toISOString(), ...line }));
+  const written = changeState(server, () => appendRefusal(server.uiFolder, { time: new Date().toISOString(), ...line }));
   if (!written.ok) complainOnceAMinute(server, "refusals", `nbs ui: a refused form is not in the log of refusals: ${written.why}`);
 };
 /** RMT-R8: one line for the refusals counted since the last, if any. */
@@ -550,10 +550,10 @@ const pairRequest = async (server, caller, path, request, response) => {
   const { login } = caller;
   // RMT-R8: written before the device is stored: no device without its line.
   const record = ({ name, rights }, now) =>
-    appendAct(server.devices, { id: randomBytes(8).toString("hex"), time: now.toISOString(), device: name, login, what: "pair", project: null, result: rights === "actions" ? "paired, to read and act" : "paired, to read" });
+    appendAct(server.uiFolder, { id: randomBytes(8).toString("hex"), time: now.toISOString(), device: name, login, what: "pair", project: null, result: rights === "actions" ? "paired, to read and act" : "paired, to read" });
   const paired = body === null
     ? { ok: false, why: "the form is too long, or was cut off" }
-    : await changeState(server, () => pairDevice(server.devices, { code, login }, () => new Date(), record));
+    : await changeState(server, () => pairDevice(server.uiFolder, { code, login }, () => new Date(), record));
   if (paired.ok) return send(response, 303, "", { Location: "/", "Set-Cookie": deviceCookie(paired.secret) });
   server.complain(`nbs ui: a device was not paired: ${paired.why}`);
   return refuseRemote(server, caller, path, request, response);
@@ -577,7 +577,7 @@ const complainOnceAMinute = (server, what, line) => {
  */
 const accessOf = (server, path, request) => {
   const remote = server.config.ui?.remote;
-  const stored = isRemoteHost(request.headers.host, remote) ? readStore(server.devices) : null;
+  const stored = isRemoteHost(request.headers.host, remote) ? readStore(server.uiFolder) : null;
   if (stored && !stored.ok) complainOnceAMinute(server, "store", `nbs ui: no device can be recognized: ${stored.why}`);
   const inStore = stored?.ok ? stored.store.devices : [];
   const paired = stored?.ok ? withoutUnseen(stored.store, new Date()).devices : [];
@@ -589,7 +589,7 @@ const accessOf = (server, path, request) => {
 
 /** RMT-R6: removes from the store the devices it still holds after 90 days unseen; when it can't, the next request tries again. */
 const cleanStore = async (server, unseen) => {
-  const removed = await changeState(server, () => removeUnseen(server.devices, () => new Date()));
+  const removed = await changeState(server, () => removeUnseen(server.uiFolder, () => new Date()));
   const names = unseen.map(({ name }) => JSON.stringify(name)).join(", ");
   if (removed.ok) server.complain(`nbs ui: removed ${names}: not seen for ${DEVICE_DAYS} days`);
   else complainOnceAMinute(server, "unseen", `nbs ui: ${names}, not seen for ${DEVICE_DAYS} days, was not removed (it is refused all the same): ${removed.why}`);
@@ -608,7 +608,7 @@ const noteUnknownDevice = (server, login) => {
 const renewDevice = async (server, device, request, response) => {
   const now = new Date();
   if (!isSeenDue(device, now)) return;
-  const seen = await changeState(server, () => recordSeen(server.devices, device.id, now));
+  const seen = await changeState(server, () => recordSeen(server.uiFolder, device.id, now));
   if (seen.ok) response.setHeader("Set-Cookie", deviceCookie(cookieValue(request.headers.cookie, DEVICE_COOKIE)));
   else complainOnceAMinute(server, "seen", `nbs ui: a device's last-seen time was not written: ${seen.why}`);
 };
@@ -643,14 +643,14 @@ const serveRemote = async (server, { access, caller }, path, request, response) 
 /** RMT-R8: the paired devices and what they did; no such page without ui.remote. */
 const showDevices = (server, response) => {
   if (!server.config.ui?.remote) return send(response, 404, refusalPage(404));
-  const stored = readStore(server.devices);
+  const stored = readStore(server.uiFolder);
   return send(
     response,
     200,
     devicesPage({
       devices: stored.ok ? { ok: true, devices: withoutUnseen(stored.store, new Date()).devices } : stored,
-      acts: readActs(server.devices),
-      refusals: readRefusals(server.devices),
+      acts: readActs(server.uiFolder),
+      refusals: readRefusals(server.uiFolder),
       // Read only: a page a device opens stops no command and removes no marker.
       running: (server.running ?? markedRun(server.runs))?.act,
     }),
@@ -733,7 +733,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
       // RMT-R5, RMT-R8: the folder of the store of paired devices, and of the log of what they did.
-      devices: userStatePaths(config, process.env, homedir()).ui,
+      uiFolder: userStatePaths(config, process.env, homedir()).ui,
       // PRV-R7: the review reports, where nbs review prepare writes them.
       reports: reports ?? userStatePaths(config, process.env, homedir()).reviews,
       nbsScript,
