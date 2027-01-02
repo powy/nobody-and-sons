@@ -106,6 +106,7 @@ S1 is the gate itself: after it, nothing a task delivers leaves the VM without t
 - After a second run (CHK-D7): its log is `<session>.check.2.log`, beside the first's `<session>.check.log`, and is the checks record's `log`; the record's `note` is `full check: passed at its second run: flaky (the first run's log: <path>)`, or `full check: failed at both its runs (logs: <path>, then <path>)` on a `fail`; the attempt's `check` in the task file gains `firstLog`. The review copy (`reviews/<id>.md`) holds the flaky note as a paragraph after its stack line, as long as the tip is the one checked.
 
 - The checks record's `note` after a refresh or a short upkeep session (CHK-D8, CHK-D9): `full check: not run since the refresh` (level `light`); `full check: passed through <branch>`, followed by `at its second run: flaky (…)` when that pass was; `full check: not run: <branch>, below it, fails` (a `fail`). `log` is then the log of the run that decided.
+- The checks record's `note` after a re-check (ROL-R7): `full check: passed, rechecked after its base moved (<base> at <tip12>)`; flaky, `full check: rechecked after its base moved (<base> at <tip12>): passed at its second run: flaky (…)`. The review copy has it as a paragraph after its stack line.
 - The status file (DIR-R13): `fullChecks`, `[{"branch", "tip", "check"}]`, `check` being `not run since the refresh` or `failed`: the done branches whose tip has no full pass; absent when there is none (CHK-D8). Written by the loop, kept by the gate.
 
 ## Test plan
