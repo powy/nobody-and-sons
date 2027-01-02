@@ -187,7 +187,15 @@ A project whose GitHub runs more than its full check can have the director run t
 - `"suiteHours"`: the longest a run may take, its second run included (2 by default). Tasks wait for it, unless the proof below says otherwise.
 - `"suiteCorrections"`: when they fail, the loop finds the lowest branch of the stack that fails and writes its own correction for it, in `corrections/`, at most this many times for a branch (2 by default; 0: none, CHK-D11). After them the branch is `failing`: correct it with `nbs correct`, or raise the number.
 
-`status.json` says under `suite` what runs and since when, what waits, and the branches that failed, with the log and whether the loop corrects them. A tip that has a result is not run again: after a failure that came from the setting (a wrong command, too few hours), fix it, then delete the files of the stack's failed branches in `~/director/<project>/suites/`. To let the big tests run while sessions work, prove the builders again once `suiteCommand` is set (`director prove-builders`, above): the proof then runs them beside the full checks. With one builder, a proof of 2 is enough.
+`status.json` says under `suite` what runs and since when, what waits, and the branches that failed, with the log and whether the loop corrects them. A tip that has a result is not run again by itself: after a failure that came from the setting (a wrong command, too few hours), fix it, then ask for the tests (below), a failed branch by its name. To let the big tests run while sessions work, prove the builders again once `suiteCommand` is set (`director prove-builders`, above): the proof then runs them beside the full checks. With one builder, a proof of 2 is enough.
+
+To have them run before the next item, whatever `suiteWhen` says (CHK-D12), with the VM running:
+```
+node ops/nbs.mjs director suite <name> --dry-run      # the stacks that would be run
+node ops/nbs.mjs director suite <name>                # every stack whose top lacks a pass
+node ops/nbs.mjs director suite <name> feat/<slug>    # that branch's stack, up to it
+```
+`status.json` lists the request under `suiteRequests` until its results are there.
 
 ### Files of the kit left in a checkout
 `provision-vm` never puts the project kit into the checkout (VM-R19): the agents' instructions are at the user level in the VM. A VM provisioned before 2026-12-15 may still hold the kit's files, uncommitted, in its checkout, and the loop starts nothing until they are dealt with ("uncommitted changes in … nothing starts"): delete them in the VM (`git status --porcelain` lists them as untracked), or adopt them in the project by its own PR.

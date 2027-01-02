@@ -2,6 +2,9 @@
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** A file's text, or undefined when it isn't there. */
+export const readIfPresent = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
+
 /** A file written whole: a temporary file renamed over it, so the hourly copy never takes half of it (PRM-D19). */
 // Its temporary file is an .nbs- file at the folder's top: never committed, nor taken for a change from outside, if a
 // crash leaves it (review).

@@ -16,7 +16,7 @@ import { CHECK_PASSES, checkPassPath, commandHash, isCheckPassName, PASS_LIFETIM
 import { buildersAllowed, BUILDERS_PROOF, buildersText, parseProofs, parseRequest, PROOF_NUMBERS, PROOF_REQUEST, proofRecord, proofText, provenSince, withdrawnProof, withProof } from "./lib/builders-proof.mjs";
 import { contendedFailure, isRunName, notedRun, readRuns } from "./lib/check-runs.mjs";
 import { cleanCopy, composeProjectOf, copyEnvironment, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
-import { readTasks, writeWhole } from "./lib/files.mjs";
+import { readIfPresent, readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { bootId, groupAlive, identityOf, readStat, signalGroup, sleep } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
@@ -37,8 +37,9 @@ import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
-import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { baseMergeSubject, conflictText, followBase, followDue, followed, followOrder, isPushRefused, listed, mergedBase, mergeTreeVerdict, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { coveredBy, stackPlan, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
+import { correctionsFolder, fetchedTips, followDueIn, pendingCorrections, readChecksRecord, readStacks, readSuiteRecord, readSuiteView } from "./lib/stack-read.mjs";
+import { baseMergeSubject, conflictText, followBase, followed, followOrder, isPushRefused, listed, mergedBase, mergeTreeVerdict, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { mustLeaveBranch, unmergedCount, unmergedHold } from "./lib/delivered.mjs";
 import { tasksBelow } from "./lib/stack-walk.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
@@ -48,7 +49,8 @@ import { isBlockedByCheck, nextRecheck, recheckEnded, recheckedNote } from "./li
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
-import { nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
+import { FULL_CHECK_FIRST, nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
+import { askedEntries, askedNext, askedSuites, parseSuiteRequest, requestTarget, SUITE_REQUEST, withAsked } from "./lib/suite-request.mjs";
 import { isCorrectionOf, isSuiteCorrection, nextOnFault, suiteCorrectionName, suiteCorrectionsMade, suiteCorrectionText } from "./lib/suite-correction.mjs";
 import { isSuiteRunAlive, readSuiteRunEnd, startSuiteRun, stopSuiteRun, SUITE_ANSWER } from "./lib/suite-run.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
@@ -221,7 +223,6 @@ const chooseProject = (named, home) => {
   return projects[0].name;
 };
 
-const readIfPresent = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, ".$1Z");
 
 const mustGit = (cwd, ...args) => {
@@ -761,14 +762,6 @@ const recordUnmergedHold = (paths, settings, dryRun) => {
 };
 
 // ---- FLW-S4: corrections ----
-
-const correctionsFolder = (paths) => join(paths.folder, "corrections");
-
-/** FLW-D19: the pending corrections' names: the files of corrections/ itself (done/ and refused/ are folders). */
-const pendingCorrections = (paths) => {
-  const folder = correctionsFolder(paths);
-  return existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith(".")).map((entry) => entry.name) : [];
-};
 
 /** The names already in corrections/<sub>/. */
 const correctionsIn = (paths, sub) => {
@@ -1631,12 +1624,6 @@ const mailboxTips = (checkout, dryRun, flags = []) => {
   return git(checkout, "fetch", "-q", ...flags, "origin").status === 0 ? fetchedTips(checkout) : null;
 };
 
-/** The mailbox's branches and their tips, as last fetched. */
-const fetchedTips = (checkout) => {
-  const refs = git(checkout, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/");
-  return new Map(refs.out.split("\n").filter(Boolean).map((line) => line.split(" ")).filter(([name]) => name !== "HEAD"));
-};
-
 /** The checkout, always first, and its worktrees: { folder, ref }, `ref` undefined on a detached HEAD. */
 const worktreesOf = (checkout) =>
   git(checkout, "worktree", "list", "--porcelain")
@@ -1767,35 +1754,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   return unpushed.refused ? { reason: unpushed.reason } : { later: unpushed.reason };
 };
 
-/** The checks record of a branch as the director's folder holds it; undefined when missing or unreadable. */
-const readChecksRecord = (paths, branch) => {
-  try {
-    return JSON.parse(readIfPresent(join(paths.folder, checksRecordPath(branch))) ?? "null") ?? undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 // ---- CHK-D8: one full check per refreshed stack, on its top ----
-
-/**
- * CHK-D8: the done, unmerged tasks as their stacks' checks need them: { tasks, tips, stacks (stacksOf's), recordOf(id),
- * verdictOf(id) }, their records read now.
- */
-const readStacks = (paths, tips, merged) => {
-  const tasks = readTasks(paths.tasks);
-  const order = followOrder(tasks, merged);
-  const records = new Map(order.map((id) => [id, readChecksRecord(paths, tasks[id].branch)]));
-  const bases = new Map(order.map((id) => [id, followBase(tasks[id], tasks, merged)]));
-  const recordOf = (id) => records.get(id);
-  return {
-    tasks,
-    tips,
-    stacks: stacksOf({ order, tasks, bases, tips, contains: (lower, upper) => contains(paths.checkout, lower, upper) }),
-    recordOf,
-    verdictOf: (id) => fullVerdict(recordOf(id), tips.get(tasks[id].branch)),
-  };
-};
 
 /** CHK-R6: a pushed tip's full check written on the branch: its review copy, then its record; whether it was. */
 const recordFullCheck = (paths, task, tip, fields) => {
@@ -1933,15 +1892,6 @@ const saveQueue = (paths, entries, { when, failed } = {}) => {
   recordStatusField(paths, "suite", suiteStatus({ when: when ?? known?.when, entries, failed: failed ?? known?.failed ?? [] }));
 };
 
-/** The record of a branch's big tests; undefined when there is none or it can't be read. */
-const readSuiteRecord = (paths, branch) => {
-  try {
-    return JSON.parse(readIfPresent(join(paths.folder, suiteRecordPath(branch))) ?? "null") ?? undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 /** A branch's record of its big tests written whole; whether it was. */
 const writeSuiteRecord = (paths, branch, record) =>
   tryWrite(`${branch}: the record of its big tests`, () => {
@@ -2014,6 +1964,34 @@ const actOnFaults = (paths, settings, view, records, dryRun) => {
   return isReleased ? "a correction of what the big tests fail on is blocked" : null;
 };
 
+/** CHK-D12: the requests for the big tests, the oldest first: { name, request }, `request` null when it can't be read. */
+const readSuiteRequests = (paths) =>
+  readdirSync(paths.folder)
+    .filter((name) => name.startsWith(SUITE_REQUEST))
+    .sort()
+    .map((name) => {
+      try {
+        return { name, request: parseSuiteRequest(readFileSync(join(paths.folder, name), "utf8"), new Date()) };
+      } catch {
+        return { name, request: null };
+      }
+    });
+
+/** CHK-D12: the status file's `suiteRequests`, { at, branch? } each: absent when there is none. */
+const recordSuiteRequests = (paths, dryRun) => {
+  const requests = readSuiteRequests(paths).flatMap(({ request }) => request ?? []);
+  if (!dryRun) recordStatusField(paths, "suiteRequests", requests.length > 0 ? requests : undefined);
+};
+
+/** CHK-D12: requests that ask for nothing more, { name, request, why } each, said and removed. */
+const endSuiteRequests = (paths, over, dryRun) => {
+  for (const { name, request, why } of over) {
+    console.log(`${dryRun ? "(dry run) " : ""}${request === null ? `the request ${name}` : `the big tests asked for ${requestTarget(request)}`}: ${why}`);
+    if (!dryRun) tryWrite(name, () => rmSync(join(paths.folder, name), { force: true }));
+  }
+  if (over.length > 0) recordSuiteRequests(paths, dryRun);
+};
+
 /** CHK-D10: the folder of the results, there before any run: the host knows by it that this loop runs the big tests. */
 const makeSuitesFolder = (paths, { suiteCommand }) => {
   const suites = join(paths.folder, SUITES);
@@ -2022,12 +2000,19 @@ const makeSuitesFolder = (paths, { suiteCommand }) => {
 
 /**
  * CHK-D10, CHK-D11: the queue brought up to what the delivered branches need now, a failed stack's trace included, on the
- * mailbox as last fetched; gone once the project names no big tests. Then the branches at fault are acted on (actOnFaults: a
+ * mailbox as last fetched, what was asked for first (CHK-D12); gone once the project names no big tests. Then the branches at fault are acted on (actOnFaults: a
  * correction may be written). Returns the queue's entries.
  */
 const queueSuites = (paths, settings, dryRun) => {
-  const { checkout } = paths;
   const before = readQueue(paths);
+  const requests = readSuiteRequests(paths);
+  const refusalOf = (request) => {
+    if (settings.suiteCommand === null) return "suiteCommand is not set";
+    return request === null ? "it can't be read, or its time is still to come" : undefined;
+  };
+  const refused = requests.map((one) => ({ ...one, why: refusalOf(one.request) })).filter(({ why }) => why !== undefined);
+  endSuiteRequests(paths, refused, dryRun);
+  const open = requests.filter(({ request }) => refusalOf(request) === undefined);
   if (settings.suiteCommand === null && before.length === 0) {
     if (!dryRun && existsSync(join(paths.folder, SUITE_QUEUE))) {
       rmSync(join(paths.folder, SUITE_QUEUE), { force: true });
@@ -2035,30 +2020,23 @@ const queueSuites = (paths, settings, dryRun) => {
     }
     return [];
   }
-  const merged = mergedTasks(checkout, readTasks(paths.tasks), { fetch: false });
-  const { tasks, tips, stacks, verdictOf: fullVerdictOf } = readStacks(paths, fetchedTips(checkout), merged);
-  const delivered = [...new Set(stacks.flat())];
-  const readRecords = () => new Map(delivered.map((id) => [id, readSuiteRecord(paths, tasks[id].branch)]));
-  const records = readRecords();
-  const suiteVerdictOf = (id) => suiteVerdict(records.get(id), tips.get(tasks[id].branch));
-  const followsSoon = (id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh";
-  const pending = new Set(pendingCorrections(paths).map((name) => parseCorrectionName(name)?.id));
-  const correctionPending = (id) => pending.has(id);
-  const hasOpenBase = (id) => followBase(tasks[id], tasks, merged) !== "main";
-  const failsBelow = (id) => {
-    const base = followBase(tasks[id], tasks, merged);
-    const baseTip = tips.get(base);
-    return base !== "main" && suiteVerdict(readSuiteRecord(paths, base), baseTip) === "failed" && contains(checkout, baseTip, tips.get(tasks[id].branch));
-  };
-  const view = { stacks, tasks, tips, when: settings.suiteWhen, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow };
-  const wanted = settings.suiteCommand === null ? [] : wantedSuites(view);
+  const view = readSuiteView(paths, settings);
+  // Left as they are: no branch read isn't no branch left to run.
+  if (view === null) {
+    console.log("the big tests wait: the mailbox's branches can't be read");
+    return [];
+  }
+  const { tasks, records, suiteVerdictOf } = view;
+  const answers = askedSuites(view, open.map(({ request }) => request));
+  endSuiteRequests(paths, answers.flatMap(({ isOver, why }, index) => (isOver ? { ...open[index], why } : [])), dryRun);
+  const wanted = settings.suiteCommand === null ? [] : withAsked(wantedSuites(view), askedEntries(answers));
   const entries = queueAfter(before, wanted, new Date());
   const acted = actOnFaults(paths, settings, view, records, dryRun);
-  const recordsNow = acted === null ? records : readRecords();
-  const failed = delivered
+  const recordNow = (id) => (acted === null ? records.get(id) : readSuiteRecord(paths, tasks[id].branch));
+  const failed = [...records.keys()]
     .filter((id) => suiteVerdictOf(id) === "failed")
     .map((id) => {
-      const { sha: tip, at, log, state } = recordsNow.get(id);
+      const { sha: tip, at, log, state } = recordNow(id);
       return { branch: tasks[id].branch, tip, at, log, ...(state === "failed" ? {} : { state }) };
     });
   if (!dryRun) tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries, { when: settings.suiteWhen, failed }));
@@ -2130,6 +2108,34 @@ const startSuite = (paths, settings, entries, { running, ids, dryRun }) => {
   console.log(`${id}: the big tests of ${branch} at ${tip.slice(0, 12)}${covers.length === 1 ? "" : `, for its stack (${listed(covers.map((one) => one.branch))})`}`);
   commitFolder(paths.folder, `director: the big tests of ${branch} started at ${tip.slice(0, 12)}`.slice(0, 200));
   return true;
+};
+
+/** CHK-D12: the entries asked for whose stack's full check could not be run or judged: put off, as a run that judged nothing, so that no item waits for them. */
+const putOffUnchecked = (paths, entries) => {
+  const notBefore = new Date(Date.now() + RETRY_MS).toISOString();
+  const reason = "the full check of their stack could not be run or judged";
+  const isUnchecked = ({ asked, waits }) => asked !== undefined && waits === FULL_CHECK_FIRST;
+  for (const { id } of entries.filter(isUnchecked)) console.log(`${id}: the big tests asked for are put off until ${notBefore}: ${reason}`);
+  tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries.map((entry) => (isUnchecked(entry) ? { ...entry, notBefore, reason } : entry))));
+};
+
+/**
+ * CHK-D12: what was asked for, before any new item: its run started, or the full check its stack needs first. Returns whether the
+ * step was used, or nothing may start until the running sessions end: the big tests run beside them only with a proof.
+ */
+const askedStep = (paths, settings, entries, { running, unjudged, dryRun }) => {
+  const next = askedNext(entries, new Date());
+  if (next === null) return false;
+  const isAlone = running.length === 0;
+  if (!isAlone && !(next.run !== undefined && settings.suiteBeside)) {
+    if (running.length < settings.allowedBuilders) console.log("the big tests asked for wait for the running sessions to end: nothing new starts before them");
+    return true;
+  }
+  if (next.run !== undefined) return startSuite(paths, settings, entries, { running, dryRun });
+  if (checkNextStack(paths, settings, { dryRun, ids: next.checkFirst, unjudged })) return true;
+  // A stop or a pause requested meanwhile is no reason to wait an hour.
+  if (!dryRun && startsHold(paths) === null) putOffUnchecked(paths, entries);
+  return false;
 };
 
 /** CHK-D10: a verdict written on each branch it is for (suiteRecords); whether all were. */
@@ -3016,9 +3022,6 @@ const deleteBranch = (checkout, branch) => {
   return deleted.status === 0 ? null : `it can't be deleted: ${deleted.err}`;
 };
 
-/** followDue on this checkout's commits; `tips` is updated after each push, so a branch sees its base's new tip. */
-const followDueIn = (checkout, tips, task, base) => followDue(task, base, { tips, contains: (lower, upper) => contains(checkout, lower, upper) });
-
 /**
  * FLW-R4: a branch already following whose mailbox tip (`tip`) is another than the one recorded, with only the loop's merges
  * on top: a refresh pushed it and its end was lost (the loop killed, the connection cut). Its records written and its local
@@ -3317,6 +3320,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const pausedAt = pausedSince(paths);
   recordPause(paths, pausedAt, dryRun);
+  // Here for the steps that end before the queue is read, a pause's.
+  recordSuiteRequests(paths, dryRun);
   // DSK-Q7: before the tasks are read; while it can't be written, nothing starts on what the file still says.
   if (unsavedRecheck !== null && !saveRecheck(paths, unsavedRecheck) && !stopRequested) {
     // DSK-R1: what may free the space it lacks.
@@ -3431,28 +3436,34 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
   if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
   if (settings && running.length === 0 && recheckStep(paths, settings, dryRun)) return { state: "idle", settings };
-  const suites = settings ? queueSuites(paths, settings, dryRun) : [];
+  const queued = settings ? queueSuites(paths, settings, dryRun) : [];
   // CHK-D11: the loop's own, just written, goes first as any other (FLW-R8), at the next step.
   if (correctionArrived()) return { state: "running", settings };
+  // CHK-D8: no branch's full check runs twice in a step: filled by checkNextStack.
+  const unjudged = new Set();
+  if (settings && askedStep(paths, settings, queued, { running, unjudged, dryRun })) return { state: running.length ? "running" : "idle", settings };
+  // Read again: askedStep may have put an entry off. Not in a dry run, which writes no queue, nor when nothing may run.
+  const suites = dryRun || queued.length === 0 ? queued : readQueue(paths);
   // CHK-D10: beside the sessions, no task waits for them; `idle` still waits until no task can start.
   if (settings?.suiteBeside && settings.suiteWhen !== "idle") startSuite(paths, settings, suites, { running, dryRun });
   // `resumed` held (ROL-R16): no other item goes before the interrupted one.
   if (!parsedSettings.ok || !roadmap.ok || resumed === "held") {
     // CHK-D8, CHK-D10: no item can start: the stacks' checks go on, then the big tests.
-    if (settings && running.length === 0 && !checkNextStack(paths, settings, { dryRun })) startSuite(paths, settings, suites, { running, dryRun });
+    if (settings && running.length === 0 && !checkNextStack(paths, settings, { dryRun, unjudged })) startSuite(paths, settings, suites, { running, dryRun });
     return { state: running.length ? "running" : "idle", settings };
   }
   // DIR-R6: one more task while fewer than the maximum run.
   if (running.length >= settings.allowedBuilders) return { state: "running", settings };
-  const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, { running, fetched, suites });
+  const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, { running, fetched, suites, unjudged });
   return { state: running.length ? "running" : started, settings };
 };
 
 /**
  * The rest of a step: the next item started, if the roadmap, the quota gate and the checkout allow it. `fetched`: the
- * mailbox was fetched in this step already (FLW-R4's refresh). `suites`: the big tests' queue (queueSuites).
+ * mailbox was fetched in this step already (FLW-R4's refresh). `suites`: the big tests' queue (queueSuites);
+ * `unjudged`: the tasks whose full check could not be judged in this step.
  */
-const nextStep = (paths, project, dryRun, roadmap, tasks, settings, { running, fetched, suites }) => {
+const nextStep = (paths, project, dryRun, roadmap, tasks, settings, { running, fetched, suites, unjudged }) => {
   // DIR-R6: the areas of the running tasks, from their items as the roadmap says now (an item gone: everything).
   const busy = running.map((task) => roadmap.items.find((item) => item.id === task.id)?.areas ?? []);
   const taskStates = readTasks(paths.tasks);
@@ -3464,8 +3475,6 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, { running, f
   const next = nextTurn(roadmap.items, withCorrectionsHeld(taskStates, pendingCorrections(paths)), merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing, newItemsHold });
   // CHK-D8: the stacks' full checks, one judged run a step, never beside a session: of the chain left before another one's item
   // starts, of every stack when no item can start.
-  // Filled by checkNextStack: no branch runs twice in a step.
-  const unjudged = new Set();
   const checksStack = (ids) => running.length === 0 && checkNextStack(paths, settings, { dryRun, ids, unjudged });
   // CHK-D10: then the big tests, at the same moments; `idle`: only when no item can start.
   const checksThenTests = (ids) => checksStack(ids) || (!(ids && settings.suiteWhen === "idle") && startSuite(paths, settings, suites, { running, ids, dryRun }));

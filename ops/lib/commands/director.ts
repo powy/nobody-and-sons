@@ -1,3 +1,4 @@
+import { branchRefusal } from "../pr-plan.mjs";
 import type { CommandModule } from "./types.ts";
 
 /** CMD-R13: what a scheduled stop's time may hold: systemd calendar syntax, nothing the shell reads. */
@@ -13,15 +14,16 @@ export const director: CommandModule = {
     "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
     "  director send <project> <folder>         a prepared roadmap folder (roadmap.md, goals.md, settings.json, cuts/, briefs/) into the director's, once the VM's check accepts it",
     "  director prove-builders <project> <n>    have the director run the full check n times at once (2 to 8): the proof that lets maxConcurrentTasks count up to n",
+    "  director suite <project> [<branch>]      have the director run the big tests (suiteCommand) before any new item: every stack that lacks a pass, or a branch's stack up to it",
   ],
-  // REV-R6: approve-spec, the one action that takes a branch; CUT-R11: send, the one that takes a folder; DIR-R16:
+  // REV-R6, CHK-D12: approve-spec and suite, the actions that take a branch (suite may go without); CUT-R11: send, the one that takes a folder; DIR-R16:
   // prove-builders, the one that takes a number.
   spec: {
-    actions: ["start", "stop", "pause", "resume", "approve-spec", "send", "prove-builders"],
+    actions: ["start", "stop", "pause", "resume", "approve-spec", "send", "prove-builders", "suite"],
     target: "a project name",
     schedule: "stop",
     branch: "a branch (<type>/<slug>)",
-    branchAction: "approve-spec",
+    branchActions: ["approve-spec", "suite"],
     folderAction: "send",
     buildersAction: "prove-builders",
   },
@@ -30,6 +32,8 @@ export const director: CommandModule = {
     arguments: [
       ({ command, action, branch, named }) =>
         command === "director" && action === "approve-spec" && !branch ? `nbs ${named} expects a branch (<type>/<slug>) after the project` : null,
+      // Checked here: the VM's shell reads it.
+      ({ command, action, branch }) => (command === "director" && action === "suite" && branch !== undefined ? branchRefusal(branch) : null),
       ({ command, action, folder, named }) => (command === "director" && action === "send" && !folder ? `nbs ${named} expects a folder after the project` : null),
       ({ command, action, builders, named }) =>
         command === "director" && action === "prove-builders" && !/^[2-8]$/.test(builders ?? "") ? `nbs ${named} expects a number of builders from 2 to 8 after the project` : null,
