@@ -6979,7 +6979,7 @@ test("CHK-D10: branch: every delivered branch at its own tip, never two runs at 
 });
 
 test("CHK-D10: a failure, after a second run, is recorded for the branch it ran on and said; it holds no item, and that tip isn't run again", () => {
-  const home = suiteHome("suite-fails", { roadmap: `${STACK_OF_TWO}- stop\n- c: Third\n  - after: b\n`, settings: { suiteCommand: `${SUITE_RECORD}; exit 3` } });
+  const home = suiteHome("suite-fails", { roadmap: `${STACK_OF_TWO}- stop\n- c: Third\n  - after: b\n`, settings: { suiteCommand: `${SUITE_RECORD}; exit 3`, suiteCorrections: 0 } });
   buildAll(home, ["a", "b"]);
   step(home);
   assert.match(settleSuite(home).stdout, /b: the big tests failed/);
@@ -6990,11 +6990,118 @@ test("CHK-D10: a failure, after a second run, is recorded for the branch it ran 
   assert.match(record.note, /^suite: failed at both its runs \(exit 3; logs: .*, then .*\)$/);
   assert.equal(suiteRecordOf(home, "a"), undefined, "nothing known of the branches below");
   assert.deepEqual(directorStatus(home).suite.failed.map(({ branch, tip }) => [branch, tip]), [["feat/b", bTip]]);
+  // CHK-D11: the trace's one run, on a; with no correction asked for, nothing more.
+  step(home);
+  settleSuite(home);
   writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_TWO}- c: Third\n  - after: b\n`);
   step(home);
   assert.equal(taskState(home, "c").base, "feat/b", "builders stack further all the same");
   settle(home, "c");
+  const aTip = mailboxTip(home, "feat/a");
+  assert.deepEqual(suiteStarts(home), [bTip, bTip, aTip, aTip]);
+  assert.deepEqual([suiteRecordOf(home, "a").state, suiteRecordOf(home, "a").corrections], ["failing", 0]);
+  assert.deepEqual(correctionsIn(home), []);
+});
+
+// CHK-D11: a failure of the big tests traced to the branch at fault, which the loop has corrected.
+/** Big tests that fail on every branch holding b's work, until it is corrected (the stub's `correct`). */
+const SUITE_FAILS_FROM_B = `${SUITE_RECORD}; echo "cart: expected 1, got 2"; ! [ -f work-b.txt ] || grep -q corrected: work-b.txt`;
+/** Steps until `condition`: all that was printed. */
+const stepUntil = (home, condition, what) => {
+  let printed = "";
+  for (let index = 0; index < 60; index += 1) {
+    printed += step(home).stdout;
+    if (condition()) return printed;
+    spawnSync("sleep", ["0.2"]);
+  }
+  assert.fail(`${what}\n${printed}`);
+};
+
+test("CHK-R5, CHK-D11: a failed top is traced to the lowest branch that fails, which the loop corrects as any correction; carried up, the big tests run again on the top", () => {
+  const home = suiteHome("suite-traced", { roadmap: STACK_OF_THREE, modes: ["done", "done", "done", "correct"], settings: { suiteCommand: SUITE_FAILS_FROM_B, fullCheckRuns: 1 } });
+  buildAll(home, ["a", "b", "c"]);
+  const [aTip, bTip, cTip] = ["feat/a", "feat/b", "feat/c"].map((branch) => mailboxTip(home, branch));
+  const traced = stepUntil(home, () => correctionsIn(home).length > 0, "no correction was written");
+  assert.deepEqual(suiteStarts(home), [cTip, aTip, bTip], "by halves");
+  assert.match(traced, /b: feat\/b is the lowest branch of its stack that fails the big tests: correction 1 of at most 2 written: \d{8}T\d{6}Z-b\.md/);
+  const passed = suiteRecordOf(home, "a");
+  assert.deepEqual([passed.sha, passed.state], [aTip, "passed"]);
+  const atFault = suiteRecordOf(home, "b");
+  assert.deepEqual([atFault.sha, atFault.state, atFault.corrections], [bTip, "correcting", 1]);
+  assert.equal(suiteRecordOf(home, "c").state, "failed");
+  assert.deepEqual(directorStatus(home).suite.failed.map(({ branch, state }) => [branch, state]), [["feat/b", "correcting"], ["feat/c", undefined]]);
+  const [file] = correctionsIn(home);
+  const text = readFileSync(join(folder(home), "corrections", file), "utf8");
+  assert.ok(text.startsWith("---\nFrom: suite\n---\n"));
+  for (const part of [SUITE_FAILS_FROM_B, atFault.log, "    cart: expected 1, got 2\n"]) assert.ok(text.includes(part), part);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "committed");
+  assert.match(git(folder(home), "log", "-1", "--format=%s", "--", "corrections"), /^director: /, "the loop's own, not a change from outside");
+
+  stepUntil(home, () => suiteRecordOf(home, "c").state === "passed", "the corrected stack never passed");
+  assert.match(taskCalls(home).find((call) => call.includes("You are a correction session")), /the project's big tests fail on it/i);
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+  assert.ok(isAncestor(home, "feat/b", "feat/c"), "carried up");
+  assert.deepEqual(suiteStarts(home).slice(3), [mailboxTip(home, "feat/c")], "once, on the top");
+  assert.match(suiteRecordOf(home, "b").note, /^suite: passed through feat\/c/);
+  assert.deepEqual(suiteRecordOf(home, "a"), passed, "never run again");
+});
+
+test("CHK-R5, CHK-D11: after suiteCorrections of them the branch is failing, said once with its log; nothing more is tried, and it holds no item", () => {
+  const home = suiteHome("suite-failing", { roadmap: "- a: First\n", modes: ["done", "correct", "correct", "done"], settings: { suiteCommand: `${SUITE_RECORD}; exit 3`, fullCheckRuns: 1 } });
+  buildAll(home, ["a"]);
+  const printed = stepUntil(home, () => suiteRecordOf(home, "a")?.state === "failing", "never failing");
+  const record = suiteRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.corrections], [mailboxTip(home, "feat/a"), 2]);
+  assert.ok(printed.includes(`a: suite failing: feat/a fails the big tests after 2 corrections, nothing more is tried on it; log: ${record.log}`), printed);
+  assert.equal(correctionsIn(home, "done").length, 2);
+  assert.equal(suiteStarts(home).length, 3);
+  assert.deepEqual(directorStatus(home).suite.failed, [{ branch: "feat/a", tip: record.sha, at: record.at, log: record.log, state: "failing" }]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- z: Other\n");
+  assert.doesNotMatch(step(home).stdout, /suite failing/);
+  assert.equal(settle(home, "z").state, "done");
+  assert.deepEqual([correctionsIn(home), suiteStarts(home).length], [[], 3]);
+});
+
+test("CHK-D7, CHK-D11: big tests that pass at their second run locate nothing and correct nothing", () => {
+  const home = suiteHome("suite-flaky-stack", { settings: { suiteCommand: `${SUITE_RECORD}; [ -f "$HOME/tried" ] || { touch "$HOME/tried"; exit 1; }` } });
+  buildAll(home, ["a", "b"]);
+  step(home);
+  settleSuite(home);
+  step(home);
+  const bTip = mailboxTip(home, "feat/b");
+  assert.deepEqual(suiteStarts(home), [bTip, bTip]);
+  assert.match(suiteRecordOf(home, "b").note, /flaky/);
+  assert.deepEqual(correctionsIn(home), []);
+});
+
+test("CHK-D11, ROL-R16: the loop's own correction interrupts the running task, which goes on after it", () => {
+  const suiteCommand = `${SUITE_RECORD}; grep -q corrected: work-a.txt`;
+  const home = suiteHome("suite-interrupts", { roadmap: "- a: First\n- z: Other\n", modes: ["done", "sleep", "correct", "done"], settings: { suiteCommand, fullCheckRuns: 1 } });
+  proveBeside(home, 2, suiteCommand);
+  buildAll(home, ["a"]);
+  stepUntil(home, () => correctionsIn(home, "done").length === 1, "the correction never ended");
+  assert.equal(taskState(home, "z").attempts[0].result, "interrupted");
+  assert.match(taskState(home, "z").attempts[0].reason, /interrupted for the correction \d{8}T\d{6}Z-a\.md/);
+  assert.equal(settle(home, "z").state, "done");
+});
+
+test("CHK-D11: a correction that ends blocked is the user's: the branch is no longer said to be corrected, no other is written, and the branch above isn't blamed for it", () => {
+  const home = suiteHome("suite-correction-blocked", { modes: ["done", "done", "blocked"], settings: { suiteCommand: `${SUITE_RECORD}; exit 3`, fullCheckRuns: 1 } });
+  buildAll(home, ["a", "b"]);
+  stepUntil(home, () => taskState(home, "a").state === "blocked", "never blocked");
+  step(home);
+  assert.deepEqual(["a", "b"].map((name) => suiteRecordOf(home, name).state), ["failed", "failed"]);
+  assert.deepEqual([correctionsIn(home).length, correctionsIn(home, "done").length], [0, 1]);
   assert.equal(suiteStarts(home).length, 2);
+});
+
+test("CHK-D11: a dry run says the correction it would write, and writes none", () => {
+  const home = suiteHome("suite-correction-dry", { roadmap: "- a: First\n", settings: { suiteCommand: `${SUITE_RECORD}; exit 3`, fullCheckRuns: 1 } });
+  buildAll(home, ["a"]);
+  step(home);
+  settleSuite(home);
+  assert.match(run(home, "--dry-run", "--once", "shop").stdout, /\(dry run\) a: would write correction 1 of at most 2 for feat\/a/);
+  assert.deepEqual([correctionsIn(home), suiteRecordOf(home, "a").state], [[], "failed"]);
 });
 
 test("CHK-D10: big tests that pass at their second run are a pass, said flaky", () => {
