@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { proofRecord } from "./lib/builders-proof.mjs";
+import { SUITE_REQUEST, suiteRequestName, suiteRequestText } from "./lib/suite-request.mjs";
 
 const loop = join(dirname(fileURLToPath(import.meta.url)), "director-loop.mjs");
 const scratch = mkdtempSync(join(tmpdir(), "nbs-loop-"));
@@ -7111,6 +7112,155 @@ test("CHK-D11: a dry run says the correction it would write, and writes none", (
   settleSuite(home);
   assert.match(run(home, "--dry-run", "--once", "shop").stdout, /\(dry run\) a: would write correction 1 of at most 2 for feat\/a/);
   assert.deepEqual([correctionsIn(home), suiteRecordOf(home, "a").state], [[], "failed"]);
+});
+
+// CHK-D12: the big tests asked for (nbs director suite), before any new item.
+/** A request as `nbs-director suite` writes it: for a branch, or for every stack. */
+const askSuite = (home, name) => {
+  const at = new Date();
+  const file = suiteRequestName(at, process.pid);
+  writeFileSync(join(folder(home), file), suiteRequestText({ at: at.toISOString(), ...(name === undefined ? {} : { branch: `feat/${name}` }) }));
+  return file;
+};
+const suiteRequestsIn = (home) => readdirSync(folder(home)).filter((name) => name.startsWith(SUITE_REQUEST));
+
+test("CHK-R2, CHK-D12: asked with no branch, every stack without a pass is run before the next item starts, though suiteWhen is asked; the status says it waits, then runs", () => {
+  const home = suiteHome("suite-request", { roadmap: `${STACK_OF_TWO}- z: Other\n- y: Next\n`, modes: ["done", "done", "sleep", "done"], settings: { suiteCommand: SUITE_HELD, suiteWhen: "asked" } });
+  buildAll(home, ["a", "b"]);
+  step(home);
+  assert.equal(taskState(home, "z").state, "running");
+  assert.deepEqual(suitesRan(home), [], "nothing was asked");
+  askSuite(home);
+  step(home);
+  const { suite, suiteRequests } = directorStatus(home);
+  assert.deepEqual([suiteRequests.length, suite.waiting.map(({ branch, asked }) => [branch, asked === suiteRequests[0].at])], [1, [["feat/b", true]]]);
+  assert.deepEqual(suitesRan(home), [], "not beside a session");
+  process.kill(-taskState(home, "z").attempts[0].pid, "SIGKILL");
+  stepUntil(home, () => suiteStarts(home).length === 1, "the big tests asked for never ran");
+  assert.deepEqual([taskState(home, "z").attempts.length, taskState(home, "y")], [1, undefined], "before z's next attempt and any new item");
+  assert.ok(directorStatus(home).suite.running.asked);
+  letSuitesEnd(home);
+  const printed = stepUntil(home, () => suiteRequestsIn(home).length === 0, "the request never ended");
+  assert.match(printed, /the big tests asked for every stack: nothing is left to run/);
+  assert.deepEqual(["a", "b"].map((name) => suiteRecordOf(home, name).state), ["passed", "passed"]);
+  assert.equal(suiteStarts(home).filter((tip) => tip === mailboxTip(home, "feat/b")).length, 1);
+  step(home);
+  assert.equal("suiteRequests" in directorStatus(home), false);
+  stopAll(home);
+});
+
+test("CHK-D12: asked for a branch, its stack up to it: the branch above keeps no result, and a failed tip is run again", () => {
+  const home = suiteHome("suite-request-branch", { settings: { suiteCommand: `${SUITE_RECORD}; [ -f "$HOME/fixed" ]`, suiteWhen: "asked", fullCheckRuns: 1, suiteCorrections: 0 } });
+  buildAll(home, ["a", "b"]);
+  askSuite(home, "a");
+  step(home);
+  settleSuite(home);
+  const aTip = mailboxTip(home, "feat/a");
+  step(home);
+  assert.deepEqual([suiteStarts(home), suiteRecordOf(home, "b"), suiteRequestsIn(home)], [[aTip], undefined, []]);
+  assert.equal(suiteRecordOf(home, "a").state, "failing");
+  // The environment is repaired: only a request runs that tip again.
+  writeFileSync(join(home, "fixed"), "");
+  step(home);
+  assert.equal(suiteStarts(home).length, 1);
+  askSuite(home, "a");
+  step(home);
+  settleSuite(home);
+  assert.deepEqual([suiteStarts(home), suiteRecordOf(home, "a").state], [[aTip, aTip], "passed"]);
+});
+
+test("CHK-D12: a stack asked for whose full check was not run since it moved gets it first, then its big tests, before a task goes on", () => {
+  const home = suiteHome("suite-request-check", { modes: ["done", "done", "sleep", "done"], settings: { suiteCommand: SUITE_RECORD, suiteWhen: "asked" } });
+  buildAll(home, ["a", "b"]);
+  writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_TWO}- z: Other\n`);
+  step(home);
+  assert.equal(taskState(home, "z").state, "running");
+  moveMain(home, "news.txt", "main moved\n");
+  askSuite(home);
+  process.kill(-taskState(home, "z").attempts[0].pid, "SIGKILL");
+  stepUntil(home, () => suiteStarts(home).length === 1, "the big tests asked for never ran");
+  assert.equal(taskState(home, "z").attempts.length, 1);
+  assert.deepEqual(suiteStarts(home), [mailboxTip(home, "feat/b")], "on the tip that follows main");
+  assert.deepEqual(verdictOf(home, "b").slice(0, 2), ["full", "pass"]);
+  stepUntil(home, () => taskState(home, "z").attempts.length === 2, "z never went on");
+  assert.equal(settle(home, "z").state, "done");
+});
+
+test("CHK-D12, DIR-R16: without a proof that had them beside, no item starts beside the running sessions before the big tests asked for", () => {
+  const home = suiteHome("suite-request-apart", { roadmap: "- a: First\n  - areas: a\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_HELD, suiteWhen: "asked", maxConcurrentTasks: 2 } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "roadmap.md"), TWO_CHAINS);
+  stepUntil(home, () => taskState(home, "z")?.state === "running", "z never started");
+  askSuite(home);
+  step(home);
+  assert.deepEqual([taskState(home, "y"), suitesRan(home)], [undefined, []]);
+  process.kill(-taskState(home, "z").attempts[0].pid, "SIGKILL");
+  stepUntil(home, () => suiteStarts(home).length === 1, "the big tests asked for never ran");
+  assert.deepEqual([taskState(home, "y"), taskState(home, "z").attempts.length], [undefined, 1]);
+  letSuitesEnd(home);
+  stopAll(home);
+});
+
+test("CHK-D12, DIR-R16: with that proof, the big tests asked for run beside the session, even with idle", () => {
+  const home = suiteHome("suite-request-beside", { roadmap: "- a: First\n- z: Other\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_HELD, suiteWhen: "idle" } });
+  proveBeside(home, 2, SUITE_HELD);
+  buildAll(home, ["a"]);
+  stepUntil(home, () => taskState(home, "z")?.state === "running", "z never started");
+  step(home);
+  assert.deepEqual(suitesRan(home), []);
+  askSuite(home);
+  step(home);
+  waitFor(() => suiteStarts(home).length === 1, "the big tests asked for");
+  assert.equal(taskState(home, "z").state, "running");
+  letSuitesEnd(home);
+  stopAll(home);
+});
+
+test("CHK-D12: big tests asked for that can't be judged hold no item, and stay asked; asked again, they are tried at once", () => {
+  const home = suiteHome("suite-request-unjudged", { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: `${SUITE_RECORD}; exit 75`, suiteWhen: "asked" } });
+  buildAll(home, ["a"]);
+  const file = askSuite(home, "a");
+  step(home);
+  assert.match(settleSuite(home).stdout, /a: the big tests could not be judged/);
+  assert.deepEqual(suiteRequestsIn(home), [file]);
+  step(home);
+  assert.deepEqual([taskState(home, "z")?.state, suiteStarts(home).length], ["running", 1]);
+  settle(home, "z");
+  assert.equal(suiteStarts(home).length, 1);
+  askSuite(home, "a");
+  step(home);
+  settleSuite(home);
+  assert.equal(suiteStarts(home).length, 2);
+});
+
+test("CHK-D12, ROL-R18: a pause holds a request, and the status says it waits; a dry run says what it would run, and keeps the request", () => {
+  const home = suiteHome("suite-request-paused", { settings: { suiteCommand: SUITE_RECORD, suiteWhen: "asked" } });
+  buildAll(home, ["a", "b"]);
+  const file = askSuite(home, "b");
+  const pauseFile = join(folder(home), ".nbs-pause-requested");
+  writeFileSync(pauseFile, "");
+  step(home);
+  assert.deepEqual(directorStatus(home).suiteRequests.map(({ branch }) => branch), ["feat/b"]);
+  rmSync(pauseFile);
+  assert.match(run(home, "--dry-run", "--once", "shop").stdout, /\(dry run\) b: would run the big tests of feat\/b/);
+  assert.deepEqual([suitesRan(home), suiteRequestsIn(home)], [[], [file]]);
+  step(home);
+  settleSuite(home);
+  assert.deepEqual(suiteStarts(home), [mailboxTip(home, "feat/b")]);
+});
+
+test("CHK-D12: a request that can't be read, or that comes to a project with no big tests, is removed and said; no item waits for it", () => {
+  const home = suiteHome("suite-request-none", { roadmap: "- a: First\n- z: Other\n" });
+  buildAll(home, ["a"]);
+  askSuite(home);
+  assert.match(step(home).stdout, /the big tests asked for every stack: suiteCommand is not set/);
+  assert.deepEqual([suiteRequestsIn(home), taskState(home, "z").state], [[], "running"]);
+  settle(home, "z");
+  const unread = suiteHome("suite-request-unread", { roadmap: "- a: First\n", settings: { suiteCommand: SUITE_RECORD, suiteWhen: "asked" } });
+  buildAll(unread, ["a"]);
+  writeFileSync(join(folder(unread), `${SUITE_REQUEST}1-1`), "{ half");
+  assert.match(step(unread).stdout, /can't be read/);
+  assert.deepEqual([suiteRequestsIn(unread), suitesRan(unread)], [[], []]);
 });
 
 test("CHK-D10: big tests that pass at their second run are a pass, said flaky", () => {
