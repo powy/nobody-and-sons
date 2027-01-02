@@ -165,7 +165,7 @@ const tryWrite = (what, write) => {
  * attempt started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
-// `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
+// `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's, an impact's or a re-check's push (CHK-R1, R7, ROL-R7),
 // "light" for a refresh's or a short upkeep's (CHK-D9). `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
 const recordPush = (paths, task, settings, checkout, tip, level, recordExtras) => {
   try {
@@ -632,7 +632,7 @@ const leaveBranch = (folder, commit) => {
 
 /**
  * ROL-R8: the checkout taken off a branch already delivered (mustLeaveBranch): checked out, its local branch could not
- * follow. At the loop's start, and after an upkeep or impact session, which a loop before ROL-S3 ran there.
+ * follow. At the loop's start, after a re-check's delivery (ROL-R7), and after an upkeep or impact session, which a loop before ROL-S3 ran there.
  */
 const leaveDeliveredBranch = (paths, dryRun) => {
   const branch = git(paths.checkout, "branch", "--show-current").out;
@@ -2244,8 +2244,8 @@ const endStuckImpact = (paths, { id, corrections, result, summary }) => {
 };
 
 /**
- * ROL-R10: each impact that can no longer become ready, by the mailbox as last fetched, ended with why. At each step, a build session running or not: it would
- * hold the impacts above it until that ends.
+ * ROL-R10: each impact that can no longer become ready, by the mailbox as last fetched, ended with why. At each
+ * step that is neither paused nor stopping, a build session running or not: it would hold the impacts above it until that ends.
  */
 const endStuckImpacts = (paths, dryRun) => {
   const tasks = readTasks(paths.tasks);
@@ -2460,7 +2460,7 @@ const chooseSession = (folder, task, settings, { project, outcomePath, checkLog 
 /**
  * FLW-R5, FLW-D18, ROL-R8: the first upkeep due whose pair of tips is still the mailbox's, started in the corrector's worktree at the
  * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it. `tasks`: those
- * to choose among (a walk's, only the branch it is at).
+ * to choose among (a walk's or a repair's, only the branch it is at).
  */
 const startDueUpkeep = (paths, project, settings, tips, merged, tasks = readTasks(paths.tasks)) => {
   const task = nextUpkeep(tasks, tips, merged);
