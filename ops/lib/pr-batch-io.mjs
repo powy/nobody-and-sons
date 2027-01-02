@@ -31,8 +31,7 @@ const readAncestry = (staging, refs) => {
   const merged = hasMain ? branchSet(["--merged", `${HEADS}main`]) : new Set();
   // The mailbox's branches not yet in main: what a branch of the batch can be built on.
   const open = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).filter((name) => !merged.has(name));
-  const inMain = (commit) => hasMain && stagingGit(staging, ["merge-base", "--is-ancestor", commit, `${HEADS}main`]).status === 0;
-  return { open, inMain, below: (name) => branchSet(["--merged", `${HEADS}${name}`]), above: (name) => branchSet(["--contains", `${HEADS}${name}`]) };
+  return { open, hasMain, below: (name) => branchSet(["--merged", `${HEADS}${name}`]), above: (name) => branchSet(["--contains", `${HEADS}${name}`]) };
 };
 
 /** A branch checked out in the checkout: git wouldn't take the mailbox's commits into it. */
@@ -70,19 +69,24 @@ const ownCopyProblems = (config, project, refs, toSend) => {
 
 /**
  * PRM-D16: a branch sharing commits not in main with another, without either built on the other's tip (built on an older
- * tip): its PR would carry the other's old commits.
+ * tip): its PR would carry the other's old commits. Throws when a branch's commits can't be read.
  */
-const sharedCommitProblems = (staging, { open, inMain, above }, below, toSend) =>
-  toSend.flatMap((name) => {
+const sharedCommitProblems = (staging, { open, hasMain, above }, below, toSend) => {
+  // One git per branch, not per pair: the sync's lock is held, and the VM decides how many branches there are.
+  const commitsOf = (name) => {
+    const listed = stagingGit(staging, ["rev-list", `${HEADS}${name}`, ...(hasMain ? ["--not", `${HEADS}main`] : [])]);
+    if (listed.status !== 0) throw new Error(`${name}'s commits can't be read: ${listed.error?.message ?? listed.stderr.trim()}`);
+    return new Set(listed.stdout.split("\n").filter(Boolean));
+  };
+  const commits = new Map((toSend.length ? open : []).map((name) => [name, commitsOf(name)]));
+  return toSend.flatMap((name) => {
     const over = above(name);
     return open
       .filter((other) => other !== name && !below.get(name).has(other) && !over.has(other))
-      .filter((other) => {
-        const base = stagingGit(staging, ["merge-base", `${HEADS}${name}`, `${HEADS}${other}`]).stdout.trim();
-        return base && !inMain(base);
-      })
+      .filter((other) => !commits.get(name).isDisjointFrom(commits.get(other)))
       .map((other) => problem(name, `${name} shares commits with ${other} that aren't in main, without being built on its tip (built on an older ${other}?): merge ${other} into ${name} in the VM, then run again (nothing was pushed)`));
   });
+};
 
 /**
  * PRM-D21: why the open PR of a branch left out of the batch can't be a base as it is, or null: with commits its PR
@@ -263,13 +267,19 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
   ]);
   const read = readEntries(config, project, prsOf, refs, order, sentBases, judging);
   if (read.error) return read;
+  let shared;
+  try {
+    shared = sharedCommitProblems(paths.staging, ancestry, below, toSend);
+  } catch (error) {
+    return { error: error.message };
+  }
   const baseless = toSend.filter((name) => !order.some((placed) => placed.name === name));
   const facts = {
     problems: [
       ...missing,
       ...sentBaseFacts.problems,
       ...refused.map(({ name, error }) => problem(name, `${error} (nothing was pushed)`)),
-      ...sharedCommitProblems(paths.staging, ancestry, below, toSend),
+      ...shared,
       ...read.problems,
       ...baseless.map((name) => notChecked(name, "its title and pull request", "no base is known for it")),
       ...ownCopyProblems(config, project, refs, toSend),
