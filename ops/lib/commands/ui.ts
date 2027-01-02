@@ -17,8 +17,10 @@ export const ui: CommandModule = {
     "  ui                                       the link that opens the interface's service on this host: every project's state",
     "  ui --foreground [--port <n>]             the interface in this terminal, on http://127.8.7.38:<n> (default 8738)",
     "  ui pair [--actions] [--name <text>]      a one-time code that lets one device (a phone) into the interface from the tailnet, to read, or to act with --actions",
+    "  ui devices                               the paired devices: name, login, rights, paired on, last seen",
+    "  ui unpair <name>                         remove a paired device: the interface refuses it from its next request",
   ],
-  spec: { actions: ["pair"], actionOptional: true, port: true },
+  spec: { actions: ["pair", "devices", "unpair"], actionOptional: true, target: "a device's name", targetAction: "unpair", port: true },
   options: { port: { type: "string" }, foreground: { type: "boolean" }, actions: { type: "boolean" }, name: { type: "string" } },
   checks: {
     options: [
@@ -28,7 +30,7 @@ export const ui: CommandModule = {
     afterArguments: [
       ({ values, named }) => (values.port !== undefined && named !== "ui" ? `nbs ${named} has no --port` : null),
       ({ values, named }) => (values.foreground && named !== "ui" ? `nbs ${named} has no --foreground` : null),
-      ({ values, named }) => (values["dry-run"] && named === "ui pair" ? "nbs ui pair has no --dry-run" : null),
+      ({ values, command, action, named }) => (values["dry-run"] && command === "ui" && action ? `nbs ${named} has no --dry-run` : null),
       ({ values, named }) => (values["dry-run"] && named === "ui" ? "nbs ui has no --dry-run: it changes nothing by itself" : null),
     ],
     last: [
@@ -44,20 +46,29 @@ export const ui: CommandModule = {
 const STARTING_TRIES = 20;
 const STARTING_WAIT_MS = 500;
 
-/** RMT-R5: makes a pairing code and prints it with the address to open; refused without ui.remote (exit 1). */
-const runPair = async ({ config, commandLine, say, complain }: CommandContext): Promise<number> => {
+/** The folder of the store of devices, or null once the user is told why it can't be used (LAY-R6). */
+const devicesFolder = async ({ config, commandLine, complain }: CommandContext): Promise<string | null> => {
   const { homedir } = await import("node:os");
   const { userStatePaths } = await import("../layout.mjs");
-  const { makeCode } = await import("../ui-pairing-io.ts");
   const { userStateRefusal } = await import("../user-state.mjs");
+  const refusal = userStateRefusal(config);
+  if (refusal) complain(`nbs ui ${commandLine.action}: ${refusal}`);
+  return refusal ? null : userStatePaths(config, process.env, homedir()).ui;
+};
+
+/** RMT-R5: makes a pairing code and prints it with the address to open; refused without ui.remote (exit 1). */
+const runPair = async (context: CommandContext): Promise<number> => {
+  const { config, commandLine, say, complain } = context;
+  const { makeCode } = await import("../ui-pairing-io.ts");
   const remote = (config.ui as { remote: Remote } | undefined)?.remote;
-  const refusal = remote ? userStateRefusal(config) : "remote access is off: this host's file has no ui.remote (config/README.md)";
-  if (!remote || refusal) {
-    complain(`nbs ui pair: ${refusal}`);
+  if (!remote) {
+    complain("nbs ui pair: remote access is off: this host's file has no ui.remote (config/README.md)");
     return 1;
   }
+  const folder = await devicesFolder(context);
+  if (folder === null) return 1;
   const rights = commandLine.actions ? "actions" : "read";
-  const made = await makeCode(userStatePaths(config, process.env, homedir()).ui, { name: commandLine.deviceName as string | null, rights }, () => new Date());
+  const made = await makeCode(folder, { name: commandLine.deviceName as string | null, rights }, () => new Date());
   if (!made.ok) {
     complain(`nbs ui pair: ${made.why}`);
     return 1;
@@ -68,7 +79,37 @@ const runPair = async ({ config, commandLine, say, complain }: CommandContext): 
   return 0;
 };
 
-/** RMT-R1: prints the link of the running service, or why there is none (exit 1); with --foreground, serves in this terminal; with pair, see runPair. */
+/** RMT-R6: prints the paired devices; it reads only. Like runUnpair, it works without ui.remote: devices outlive the key (RMT-D23). */
+const runDevices = async (context: CommandContext): Promise<number> => {
+  const { deviceLines, withoutUnseen } = await import("../ui-devices.ts");
+  const { readStore } = await import("../ui-pairing-io.ts");
+  const folder = await devicesFolder(context);
+  if (folder === null) return 1;
+  const read = readStore(folder);
+  if (!read.ok) {
+    context.complain(`nbs ui devices: ${read.why}`);
+    return 1;
+  }
+  for (const line of deviceLines(withoutUnseen(read.store, new Date()).devices)) context.say(line);
+  return 0;
+};
+
+/** RMT-R6: removes the device of the name given; an unknown name is refused (exit 1). */
+const runUnpair = async (context: CommandContext): Promise<number> => {
+  const { unpairDevice } = await import("../ui-pairing-io.ts");
+  const folder = await devicesFolder(context);
+  if (folder === null) return 1;
+  const name = String(context.commandLine.target);
+  const removed = await unpairDevice(folder, name, () => new Date());
+  if (!removed.ok) {
+    context.complain(`nbs ui unpair: ${removed.why}`);
+    return 1;
+  }
+  context.say(`"${name}" is no longer paired: the interface refuses it from its next request.`);
+  return 0;
+};
+
+/** RMT-R1: prints the link of the running service, or why there is none (exit 1); with --foreground, serves in this terminal; with pair, devices or unpair, see their own runs. */
 export const run: CommandRun = async (context) => {
   const { config, commandLine, say, complain } = context;
   // Imported here, not at the top: see CommandRun.
@@ -82,6 +123,8 @@ export const run: CommandRun = async (context) => {
   const note = oldLayoutNote(config);
   if (note) complain(`Note: ${note}`);
   if (commandLine.action === "pair") return runPair(context);
+  if (commandLine.action === "devices") return runDevices(context);
+  if (commandLine.action === "unpair") return runUnpair(context);
   if (commandLine.foreground) {
     const { serveUi } = await import("../ui-server.mjs");
     const port = Number(commandLine.port);

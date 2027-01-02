@@ -133,9 +133,12 @@ export const withLastSeen = (store: PairingStore, id: string, now: Date): Pairin
   devices: store.devices.map((device) => (device.id === id ? { ...device, lastSeen: now.toISOString() } : device)),
 });
 
+/** RMT-Q3: how long a device stays paired without being seen: its cookie lasts as long. */
+export const DEVICE_DAYS = 90;
+
 /** RMT-D6: the device's cookie, on the remote name only. */
 export const DEVICE_COOKIE = "__Host-nbs-device";
-const DEVICE_COOKIE_SECONDS = 90 * 24 * 60 * 60;
+const DEVICE_COOKIE_SECONDS = DEVICE_DAYS * 24 * 60 * 60;
 /** The cookie that gives a device its secret. */
 export const deviceCookie = (secret: string): string => `${DEVICE_COOKIE}=${secret}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DEVICE_COOKIE_SECONDS}`;
 
