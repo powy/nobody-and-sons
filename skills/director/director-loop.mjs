@@ -39,7 +39,7 @@ import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
 import { baseMergeSubject, conflictText, followBase, followDue, followed, followOrder, isPushRefused, listed, mergedBase, mergeTreeVerdict, notFollowing, workTipOf } from "./lib/follow.mjs";
-import { mustLeaveBranch } from "./lib/delivered.mjs";
+import { mustLeaveBranch, unmergedCount, unmergedHold } from "./lib/delivered.mjs";
 import { tasksBelow } from "./lib/stack-walk.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, correctionRechecked, correctionsDue, nextCorrection, nextRunnable, parseCorrectionName, stuckCorrections, withCorrectionsHeld } from "./lib/corrections.mjs";
@@ -727,6 +727,26 @@ const recordPause = (paths, since, dryRun) => {
   if (line !== null) console.log(`${dryRun ? "(dry run) " : ""}${line}`);
   pauseSaid = since;
   if (!dryRun) recordStatusField(paths, "paused", since === null ? undefined : { since });
+};
+
+// ---- ROL-S8: the limit on unmerged branches ----
+
+/**
+ * ROL-R20: why no new roadmap item starts, or null, on the mailbox as last fetched. mergedTasks sees only the done tasks: a
+ * branch merged while its correction runs, or is blocked, is looked for in main.
+ */
+const unmergedHoldNow = (paths, { unmergedLimit }) => {
+  if (unmergedLimit === undefined) return null;
+  const tasks = readTasks(paths.tasks);
+  const merged = mergedTasks(paths.checkout, tasks, { fetch: false });
+  return unmergedHold(unmergedCount(tasks, (task) => merged.has(task.id) || isInMain(paths.checkout)(task)), unmergedLimit);
+};
+
+/** ROL-R20: that hold, written in the status file's `waiting` (absent when there is none), and returned. */
+const recordUnmergedHold = (paths, settings, dryRun) => {
+  const hold = unmergedHoldNow(paths, settings);
+  if (!dryRun) recordStatusField(paths, "waiting", hold ?? undefined);
+  return hold;
 };
 
 // ---- FLW-S4: corrections ----
@@ -3031,6 +3051,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     console.log("a stop was requested: wrapped up");
     return { state: "stopped", settings };
   }
+  // ROL-R20: here for the steps that end before nextStep, which looks again once the mailbox is fetched.
+  if (settings) recordUnmergedHold(paths, settings, dryRun);
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
   const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
   if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length || impacts.length) return { state: "running", settings };
@@ -3104,7 +3126,8 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
   const { waiting: specWaiting, older } = specsWaiting(paths.checkout, taskStates, merged, readApprovals(paths));
   if (!dryRun) recordOlderSpecs(paths, older);
   const { unchecked, failing } = fullChecksMissing(paths, settings, merged);
-  const next = nextTurn(roadmap.items, withCorrectionsHeld(taskStates, pendingCorrections(paths)), merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing });
+  const newItemsHold = recordUnmergedHold(paths, settings, dryRun);
+  const next = nextTurn(roadmap.items, withCorrectionsHeld(taskStates, pendingCorrections(paths)), merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing, newItemsHold });
   // CHK-D8: the stacks' full checks, one judged run a step, never beside a session: of the chain left before another one's item
   // starts, of every stack when no item can start.
   // Filled by checkNextStack: no branch runs twice in a step.

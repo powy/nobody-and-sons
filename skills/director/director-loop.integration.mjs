@@ -6551,3 +6551,120 @@ test("ROL-R18, ROL-R16: paused, the status names the oldest correction that wait
   step(home);
   assert.equal(directorStatus(home).correctionWaits.file, oldest);
 });
+
+// ROL-S8: unmergedLimit (ROL-R20): at the limit no roadmap item starts; everything else goes on.
+const APART_THREE = "- a: First\n- b: Second\n- c: Third\n";
+/** The setting changed by the user, or taken out (undefined). */
+const setUnmergedLimit = (home, unmergedLimit) => {
+  const path = join(folder(home), "settings.json");
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), unmergedLimit }));
+};
+
+test("ROL-R20: at the limit no new item starts, and the status and the log say how many wait and the limit; a merge lets the next one start, after the check of the branches it leaves", () => {
+  const home = makeHome("limit-hold", { roadmap: APART_THREE, settings: { unmergedLimit: 2 } });
+  buildAll(home, ["a", "b"]);
+  for (let index = 0; index < 2; index += 1) assert.match(step(home).stdout, /2 branches unmerged \(limit 2\)/);
+  assert.equal(taskState(home, "c"), undefined);
+  assert.equal(directorStatus(home).waiting, "2 branches unmerged (limit 2)");
+  mergeInMailbox(home, "feat/a");
+  assert.match(step(home).stdout, /b: its full check passed/, "CHK-D8: the chain left is checked before the next item starts");
+  assert.equal("waiting" in directorStatus(home), false);
+  assert.match(step(home).stdout, /c: started attempt 1/);
+  assert.equal(settle(home, "c").state, "done");
+});
+
+test("ROL-R20: without the setting nothing is held nor said; set below what waits, it holds from the next step; taken out, the next item starts", () => {
+  const home = makeHome("limit-absent", { roadmap: APART_THREE });
+  buildAll(home, ["a", "b"]);
+  assert.equal("waiting" in directorStatus(home), false);
+  setUnmergedLimit(home, 1);
+  step(home);
+  assert.equal(taskState(home, "c"), undefined);
+  assert.equal(directorStatus(home).waiting, "2 branches unmerged (limit 1)");
+  setUnmergedLimit(home, undefined);
+  assert.match(step(home).stdout, /c: started attempt 1/);
+  assert.equal("waiting" in directorStatus(home), false);
+});
+
+test("ROL-R20: a task that runs when the limit is reached finishes and is delivered; one that failed is tried again", () => {
+  const home = makeHome("limit-running", { roadmap: APART_THREE, modes: ["done", "silent", "done"] });
+  buildAll(home, ["a"]);
+  step(home);
+  setUnmergedLimit(home, 1);
+  assert.equal(settle(home, "b").state, "waiting");
+  assert.equal(directorStatus(home).waiting, "1 branch unmerged (limit 1)");
+  assert.match(step(home).stdout, /b: started attempt 2/);
+  assert.equal(settle(home, "b").state, "done");
+  step(home);
+  assert.equal(taskState(home, "c"), undefined);
+  assert.equal(directorStatus(home).waiting, "2 branches unmerged (limit 1)");
+});
+
+test("ROL-R20, ROL-R16: at the limit a correction interrupts the running task, and that task goes on afterwards", () => {
+  const home = buildingHome("limit-correction", { modes: ["correct", "done"] });
+  setUnmergedLimit(home, 1);
+  writeCorrection(home, "20270102T080000Z", "a");
+  step(home);
+  assert.deepEqual(results(home, "b"), ["interrupted"]);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.equal(settle(home, "a").corrections[0].result, "done");
+  assert.equal(directorStatus(home).waiting, "1 branch unmerged (limit 1)");
+  assert.match(step(home).stdout, /b: started attempt 2/);
+  assert.equal(settle(home, "b").state, "done");
+});
+
+test("ROL-R20: at the limit the refreshes and the impacts go on", () => {
+  const { home, to } = correctedStack("limit-impact", { settings: { unmergedLimit: 3 } });
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.ok(isAncestor(home, "main", "feat/a") && isAncestor(home, to, "feat/b"));
+  assert.equal(taskState(home, "b").impact.state, "running");
+  assert.equal(directorStatus(home).waiting, "3 branches unmerged (limit 3)");
+  settleImpact(home, "b");
+});
+
+test("ROL-R20: --dry-run at the limit says it, and writes no status", () => {
+  const home = makeHome("limit-dry", { roadmap: APART_THREE });
+  buildAll(home, ["a"]);
+  setUnmergedLimit(home, 1);
+  const { stdout } = run(home, "--once", "--dry-run", "shop");
+  assert.match(stdout, /1 branch unmerged \(limit 1\)/);
+  assert.doesNotMatch(stdout, /would start/);
+  assert.equal("waiting" in directorStatus(home), false);
+});
+
+test("ROL-R20: a branch merged while its correction is blocked no longer counts: the next item starts at the next step", () => {
+  const home = makeHome("limit-blocked", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "blocked", "done"], settings: { unmergedLimit: 1 } });
+  buildAll(home, ["a"]);
+  writeCorrection(home, "20270102T080000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  step(home);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(directorStatus(home).waiting, "1 branch unmerged (limit 1)");
+  mergeInMailbox(home, "feat/a");
+  assert.match(step(home).stdout, /b: started attempt 1/);
+  assert.equal("waiting" in directorStatus(home), false);
+});
+
+test("ROL-R20, CHK-D8: at the limit the refreshed branches still get their full check", () => {
+  const home = makeHome("limit-checks", { roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD, unmergedLimit: 2 } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  for (let index = 0; index < 3; index += 1) step(home);
+  for (const name of ["a", "b"]) {
+    assert.ok(isAncestor(home, "main", `feat/${name}`), name);
+    assert.deepEqual(verdictOf(home, name).slice(0, 2), ["full", "pass"], name);
+  }
+  assert.equal(taskState(home, "c"), undefined);
+});
+
+test("ROL-R20, DIR-R5: the limit holds no fill: unreviewedLimit does; the items it adds wait", () => {
+  const home = makeHome("limit-fill", { roadmap: "- a: First\n", settings: { keepGoing: true, unmergedLimit: 1 }, fills: ["fill"] });
+  buildAll(home, ["a"]);
+  settleFill(home);
+  assert.equal(fillCount(home), 1);
+  step(home);
+  assert.equal(taskState(home, "b1"), undefined);
+  assert.equal(directorStatus(home).waiting, "1 branch unmerged (limit 1)");
+});

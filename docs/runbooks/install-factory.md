@@ -140,6 +140,12 @@ The director's folder is in the VM, `~/director/<name>/`, a git repository of it
 
 Then `node ops/nbs.mjs start <name>`, and follow the loop: `ssh nbs-<name> tail -f '~/.agent-workflow/logs/<name>/director/loop.log'`.
 
+### Limit the unmerged branches
+To keep the director from building far ahead of your merges, set `"unmergedLimit": 6` (any whole number from 1) in `~/director/<name>/settings.json` in the VM (ROL-R20). Set it only once `provision-vm` has installed a loop that knows the key: an older one refuses an unknown setting and starts nothing.
+- While that many delivered branches are unmerged, no new item starts. Running and interrupted tasks, retries, corrections and refreshes go on. `status.json` says `waiting`, with the count and the limit.
+- A merge frees a place at the loop's next step. Without the key there is no limit.
+- A delivered branch that you will never merge counts too: raise the limit for it.
+
 ### Pause the director
 To merge or update branches with nothing moving under you, without ending a session (`nbs director stop` ends it):
 ```

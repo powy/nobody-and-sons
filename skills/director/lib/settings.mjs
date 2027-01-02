@@ -41,6 +41,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   slicesPerTurn: 4,
   // ROL-R16: a correction interrupts the running task, which goes on afterwards; false: it waits for its session's end.
   correctionsInterrupt: true,
+  // ROL-R20: `unmergedLimit` has no default: absent, no number of unmerged branches holds the roadmap (DIR-D7).
 });
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -84,6 +85,7 @@ const TOP_KEYS = {
   upkeepSmallEffort: EFFORT,
   slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
   correctionsInterrupt: { check: isBoolean, expected: "true or false" },
+  unmergedLimit: { check: isWholeFrom(1), expected: "a whole number from 1 (no limit: leave the key out)" },
 };
 
 // Each role's model and effort, and the model it takes when its own is null.

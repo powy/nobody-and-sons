@@ -221,3 +221,11 @@ test("CHK-D7: fullCheckRuns is 1 or 2; anything else is refused", () => {
     assert.match(parsed.error, /fullCheckRuns must be 1 or 2/);
   }
 });
+
+test("ROL-R20: unmergedLimit is a whole number from 1, absent by default; anything else is refused", () => {
+  assert.equal("unmergedLimit" in parseSettings("{}").settings, false);
+  for (const unmergedLimit of [1, 6]) assert.equal(parseSettings(JSON.stringify({ unmergedLimit })).settings?.unmergedLimit, unmergedLimit);
+  for (const unmergedLimit of [0, -1, 1.5, "6", null, true]) {
+    assert.match(parseSettings(JSON.stringify({ unmergedLimit })).error ?? "accepted", /unmergedLimit must be a whole number from 1/, String(unmergedLimit));
+  }
+});
