@@ -4361,7 +4361,28 @@ test("ROL-R16, DIR-R16: interrupted tasks go on one at a time in the checkout on
   stopAll(home);
 });
 
-test("ROL-R16, DIR-R11: the full check of a task that ended in the same step is no part of an interrupted one's time limit", () => {
+test("ROL-R16: an interrupted task is recorded before the full check of one that had already ended, which a killed loop may never finish", () => {
+  const home = makeHome("interrupt-recorded", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "done", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(home, "final.sh"), 'while [ ! -f "$HOME/go" ]; do sleep 0.2; done\n');
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n");
+  step(home);
+  step(home);
+  waitSession(home, "c");
+  writeFileSync(join(home, "go"), "");
+  const { pid } = taskState(home, "b").attempts[0];
+  waitFor(() => !existsSync(`/proc/${pid}`), "the end of b's session");
+  const settingsPath = join(folder(home), "settings.json");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), fullCheckCommand: 'cp "$HOME/director/shop/tasks/c.json" "$HOME/during.json"' }));
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.deepEqual(results(home, "b"), ["done"]);
+  const during = JSON.parse(readFileSync(join(home, "during.json"), "utf8"));
+  assert.deepEqual([during.state, during.attempts[0].result], ["waiting", "interrupted"]);
+});
+
+test("DIR-R11: the full check of a task that ended in the same step is no part of a running one's time limit", () => {
   const home = makeHome("interrupt-slow-check", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "done", "sleep"], settings: { maxConcurrentTasks: 2 } });
   step(home);
   assert.equal(settle(home, "a").state, "done");
@@ -4375,14 +4396,14 @@ test("ROL-R16, DIR-R11: the full check of a task that ended in the same step is 
   waitFor(() => !existsSync(`/proc/${pid}`), "the end of b's session");
   const settingsPath = join(folder(home), "settings.json");
   writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), taskHours: 1, fullCheckCommand: "sleep 12" }));
-  writeCorrection(home, "20261227T080000Z", "a");
-  // c has ten seconds left when the correction comes; b's check, before it, takes twelve.
+  // c has ten seconds left when the step starts; b's check, before it, takes twelve.
   const c = taskState(home, "c");
   const startedAt = new Date(Date.now() - 3_600_000 + 10_000).toISOString();
   writeFileSync(join(folder(home), "tasks", "c.json"), JSON.stringify({ ...c, attempts: [{ ...c.attempts[0], startedAt }] }));
   step(home);
   assert.deepEqual(results(home, "b"), ["done"]);
-  assert.deepEqual(results(home, "c"), ["interrupted"], JSON.stringify(taskState(home, "c")));
+  assert.ok(isRunning(home, "c"), JSON.stringify(taskState(home, "c")));
+  stopAll(home);
 });
 
 test("ROL-Q20, DIR-D19: a correction ends a running fill as a stop does: its valid items kept, then the correction runs", () => {

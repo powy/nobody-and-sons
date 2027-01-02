@@ -3029,12 +3029,10 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
       }
     }
   }
+  // The signalled ones first: none is checked, and until its end is written a loop that dies leaves it a failed attempt.
+  const toSettle = Object.values(tasks).filter((task) => task.state === "running").sort((a, b) => Number(signalled.has(b.id)) - Number(signalled.has(a.id)));
   // Without settings ever read (wrong from the start), the running attempt waits for them; a stop is still answered.
-  const settled = settings
-    ? Object.values(tasks)
-        .filter((task) => task.state === "running")
-        .map((task) => settleRunning(paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled }))
-    : [];
+  const settled = settings ? toSettle.map((task) => settleRunning(paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled })) : [];
   const fill = settings ? settleFill(paths, settings, { cutRequested: stopRequested || interruptedFor !== undefined, dryRun }) : readFill(paths.fill);
   // FLW-R5, FLW-D18: a running upkeep session holds the loop, like a fill; a stop interrupts it.
   const upkeeps = settings ? Object.values(tasks).filter((task) => task.upkeep?.state === "running") : [];
