@@ -23,6 +23,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   suiteCommand: null,
   suiteWhen: "stack",
   suiteHours: 2,
+  // CHK-D11: how many corrections the loop writes itself for a branch the big tests fail on, at most; 0: none.
+  suiteCorrections: 2,
   // CUT-R6: the shell command of the general review by another model, given to each session with its branch's base after
   // it (CUT-D22); null: no general review.
   generalReviewCommand: null,
@@ -84,6 +86,7 @@ const TOP_KEYS = {
   suiteCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   suiteWhen: { check: (value) => SUITE_WHEN.includes(value), expected: `one of ${SUITE_WHEN.join(", ")}` },
   suiteHours: { check: isPositive, expected: "a number above 0" },
+  suiteCorrections: { check: isWholeFrom(0), expected: "a whole number from 0 (0: no correction)" },
   generalReviewCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   directorModel: MODEL,
   directorEffort: EFFORT,

@@ -19,6 +19,7 @@ test("DIR-R1: no settings file takes every default", () => {
     suiteCommand: null,
     suiteWhen: "stack",
     suiteHours: 2,
+    suiteCorrections: 2,
     generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
@@ -53,6 +54,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     suiteCommand: null,
     suiteWhen: "stack",
     suiteHours: 2,
+    suiteCorrections: 2,
     generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
@@ -244,4 +246,9 @@ test("CHK-R2, CHK-D10: suiteCommand, the big tests, none by default; when they e
   for (const given of [{ suiteCommand: "" }, { suiteCommand: true }, { suiteWhen: "always" }, { suiteWhen: null }, { suiteHours: 0 }, { suiteHours: "2" }]) {
     assert.match(parseSettings(JSON.stringify(given)).error ?? "", new RegExp(`^${Object.keys(given)[0]} must be `), JSON.stringify(given));
   }
+});
+
+test("CHK-R5, CHK-D11: suiteCorrections, how many corrections the loop writes for a branch the big tests fail on; 0: none", () => {
+  for (const suiteCorrections of [0, 1, 5]) assert.equal(parseSettings(JSON.stringify({ suiteCorrections })).settings.suiteCorrections, suiteCorrections);
+  for (const suiteCorrections of [-1, 1.5, "2", null]) assert.match(parseSettings(JSON.stringify({ suiteCorrections })).error, /suiteCorrections must be a whole number from 0/);
 });

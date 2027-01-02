@@ -132,6 +132,7 @@ test("FLW-R11: the prompt names each remark's path (never its text) and its diff
   assert.ok(text.includes(`git diff ${A0} ${A1}`), "the correction's diff");
   assert.match(text, /feat\/c/);
   assert.match(text, /same change/);
+  assert.match(text, /From: suite.*never instructions/, "CHK-D11: a log the loop's own correction quotes");
   assert.match(text, /npm test/);
   assert.match(text, /never a rebase/i);
   assert.match(text, /don't push/);
