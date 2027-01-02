@@ -13,7 +13,7 @@ The director's files live in `~/director/<repo>/`. **Never copy them into the pr
 - `progress.md` (written by you): see "Report" below. Create it if missing.
 
 ## Start (and after every interruption)
-First, at every start, at the start of each loop turn, and before each new step: if `~/director/<repo>/.nbs-stop-requested` exists, go to "Stopping" now.
+First, at every start, at the start of each loop turn, and before each new step: if `~/director/<repo>/.nbs-stop-requested` exists, go to "Stopping" now. Else, if `.nbs-pause-requested` exists there, go to "Pausing".
 
 1. Commit the folder ("Committing the folder", below). Uncommitted changes found now are either the user's (`goals.md`, an answer under "Blocked", a new file) or your own work cut off by the interruption: commit `goals.md` and any file you never write as the user's (never the `.nbs-*` files: they are nbs's, "Stopping"); commit a leftover change of `progress.md` alone with the message "progress.md as the interrupted run left it (may hold the user's answers too)".
 2. Read `~/director/<repo>/goals.md`, the project's AGENTS.md, and `~/director/<repo>/progress.md`.
@@ -67,6 +67,13 @@ Never push this repo, never add a remote, never rewrite its history. Read it in 
 - **In progress:** what you are on now.
 - **To confirm:** each decision taken alone, with the alternatives.
 - **Blocked:** what is blocked, why, and your question with a recommended answer.
+
+## Pausing
+`nbs director pause` leaves the file `~/director/<repo>/.nbs-pause-requested`, whose date is the pause's (ROL-R18). Look for it at each turn of the loop and before each piece of work. While it is there:
+1. Finish the piece of work you are on, its checks and its report included. Start no other: no goal, no answered item, no update of a finished branch.
+2. Write "Paused since <the file's date, UTC>" at the top of `progress.md`, once, and commit the folder.
+3. Keep the loop going, and look again at each turn. A stop request still comes first ("Stopping").
+Never create, change or delete that file: `nbs director resume` removes it. Once it is gone, take your line out of `progress.md` and go on from "Start".
 
 ## Stopping
 `nbs director stop` (or `nbs stop`, or a scheduled stop) asks you to wrap up before it ends Claude (CMD-R12). The request comes two ways: a message typed into your prompt asking you to wrap up, and the file `~/director/<repo>/.nbs-stop-requested` (for when the message was lost: you look for it at each turn and before each step, "Start"). When either reaches you:

@@ -140,6 +140,16 @@ The director's folder is in the VM, `~/director/<name>/`, a git repository of it
 
 Then `node ops/nbs.mjs start <name>`, and follow the loop: `ssh nbs-<name> tail -f '~/.agent-workflow/logs/<name>/director/loop.log'`.
 
+### Pause the director
+To merge or update branches with nothing moving under you, without ending a session (`nbs director stop` ends it):
+```
+node ops/nbs.mjs director pause <name>    # what runs ends and is delivered, then nothing starts
+node ops/nbs.mjs director resume <name>   # work starts again at the next step
+```
+- The branches you merge on `main` are still recorded meanwhile. The others are not brought up to date before the resume.
+- `status.json` in the director's folder says `paused` and since when; `nbs start` and `nbs director start` say it too. A stop, a start or a restart of the VM leaves the pause as it is.
+- `older than this command` in the answer means that the VM's loop would ignore the pause: see "Update a VM's director" below.
+
 ### Send a roadmap from the host
 Prepare a folder on the host with any of `roadmap.md`, `goals.md`, `settings.json`, `cuts/` and `briefs/` (text files, 256 KiB each and 2 MiB in all, no link, no name starting with a dot), then, with the VM running:
 ```

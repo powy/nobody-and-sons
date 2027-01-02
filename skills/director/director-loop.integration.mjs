@@ -32,7 +32,8 @@ const event = (status = "allowed", utilization = 0.1) =>
 // DIRECTOR_OUTCOME, as the contract says.
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
-case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
+# ROL-S7: with probe.pauses there, the user's pause arrives while the gate's probe runs.
+case "$*" in *"Reply with: ok"*) [ ! -e "$HOME/probe.pauses" ] || touch "$HOME/director/shop/.nbs-pause-requested"; cat "$HOME/event.json"; exit 0;; esac
 # FLW-S6: an impact session (in the corrector's worktree, at the branch's tip), its own modes in impact.mode, one per session, the
 # last repeating; none: it answers that nothing needs changing.
 if [ -n "$DIRECTOR_IMPACT" ]; then
@@ -6164,3 +6165,389 @@ for (const [first, unwritable] of [["the corrected task's", "a"], ["the impact's
     assert.deepEqual(taskState(home, "b").impacts.map((impact) => impact.corrections.map((entry) => entry.file)), [[file]]);
   });
 }
+
+// ROL-S7: nbs director pause (ROL-R18): with its request file there, what runs ends and settles, then nothing starts.
+const pauseFile = (home) => join(folder(home), ".nbs-pause-requested");
+const pauseLoop = (home) => writeFileSync(pauseFile(home), "");
+const resumeLoop = (home) => rmSync(pauseFile(home));
+/** The request's date, as the status says it. */
+const pausedAt = (home) => statSync(pauseFile(home)).mtime.toISOString().replace(/\.\d+Z$/, "Z");
+/** In a check's command: the user's pause arrives while it runs. */
+const PAUSE_NOW = 'touch "$HOME/director/shop/.nbs-pause-requested"';
+/** Every tip of the mailbox, every session and every check so far: what a paused loop leaves as it is. */
+const workDone = (home) => ({
+  tips: git(join(home, "mailbox.git"), "for-each-ref", "--format=%(refname) %(objectname)"),
+  calls: taskCalls(home).length,
+  checks: checksRan(home),
+});
+/** Three steps of a paused loop, which change none of workDone's. */
+const assertHeld = (home) => {
+  const before = workDone(home);
+  for (let index = 0; index < 3; index += 1) step(home);
+  assert.deepEqual(workDone(home), before);
+  assert.deepEqual(directorStatus(home).paused, { since: pausedAt(home) });
+};
+
+test("ROL-R18: paused while a session runs: it ends, its check runs, its branch is pushed; then no item starts until the pause is gone; the status says paused, and since when", () => {
+  const home = makeHome("pause-item", { roadmap: "- a: First\n- b: Second\n", settings: { fullCheckCommand: FULL_RECORD } });
+  step(home);
+  pauseLoop(home);
+  const a = settle(home, "a");
+  assert.deepEqual([a.state, a.tip, fullChecksRan(home)], ["done", mailboxTip(home, "feat/a"), [`full ${a.tip}`]]);
+  assertHeld(home);
+  assert.equal(taskState(home, "b"), undefined);
+  resumeLoop(home);
+  assert.match(step(home).stdout, /b: started attempt 1/);
+  assert.equal("paused" in directorStatus(home), false);
+  assert.equal(settle(home, "b").state, "done");
+});
+
+test("ROL-R18: a pause that arrives while a check runs lets it end, and its branch be pushed", () => {
+  const home = makeHome("pause-check", { roadmap: "- a: First\n- b: Second\n", settings: { fullCheckCommand: `${PAUSE_NOW}; ${FULL_RECORD}` } });
+  step(home);
+  const a = settle(home, "a");
+  assert.deepEqual([a.state, mailboxTip(home, "feat/a")], ["done", a.tip]);
+  assertHeld(home);
+  assert.equal(taskState(home, "b"), undefined);
+});
+
+test("ROL-R18, ROL-R16: paused, a running session is not interrupted, by the pause or by a correction, and the status says why the correction waits", () => {
+  const home = buildingHome("pause-beside", { modes: ["correct"] });
+  pauseLoop(home);
+  const file = writeCorrection(home, "20270102T080000Z", "a");
+  assertHeld(home);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(existsSync(join(home, "interrupted")), false);
+  const { correctionWaits } = directorStatus(home);
+  assert.equal(correctionWaits.file, file);
+  assert.match(correctionWaits.reason, /paused/);
+  resumeLoop(home);
+  step(home);
+  assert.deepEqual(results(home, "b"), ["interrupted"]);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  stopAll(home);
+});
+
+test("ROL-R18, ROL-R16: paused during a correction, it ends and is delivered; the task it interrupted goes on only after the resume", () => {
+  const home = buildingHome("pause-correction", { modes: ["correct", "sleep"] });
+  const file = writeCorrection(home, "20270102T080000Z", "a");
+  step(home);
+  step(home);
+  pauseLoop(home);
+  step(home);
+  assert.equal(directorStatus(home).correctionWaits, undefined, "the one that runs doesn't wait");
+  assert.equal(settle(home, "a").corrections[0].result, "done");
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+  assertHeld(home);
+  assert.deepEqual([taskState(home, "b").state, ...results(home, "b")], ["waiting", "interrupted"]);
+  resumeLoop(home);
+  assert.match(step(home).stdout, /b: started attempt 2 on feat\/b/);
+  stopAll(home);
+});
+
+test("ROL-R18: paused, a correction with no session running waits, its file where it was, the status saying why", () => {
+  const home = makeHome("pause-correct", { roadmap: "- a: First\n", modes: ["done", "correct"] });
+  buildAll(home, ["a"]);
+  pauseLoop(home);
+  const file = writeCorrection(home, "20270102T080000Z", "a");
+  assertHeld(home);
+  assert.deepEqual(correctionsIn(home), [file]);
+  assert.equal(directorStatus(home).correctionWaits.file, file);
+  resumeLoop(home);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.equal(directorStatus(home).correctionWaits, undefined);
+  assert.equal(settle(home, "a").state, "done");
+});
+
+test("ROL-R18, ROL-Q8: paused, no delivered branch is refreshed, even without a session", () => {
+  const home = makeHome("pause-refresh", { roadmap: "- a: First\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a"]);
+  pauseLoop(home);
+  moveMain(home, "news.txt", "main moved\n");
+  assertHeld(home);
+  resumeLoop(home);
+  step(home);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+});
+
+test("ROL-R18: a pause that arrives during a refresh lets it end; the other branches, the stack's full check and the next item wait", () => {
+  const home = makeHome("pause-mid-step", { roadmap: "- a: First\n- b: Second\n", settings: { checkCommand: `${LIGHT_RECORD}; ! [ -e news.txt ] || ${PAUSE_NOW}`, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "b"]);
+  const before = mailboxTip(home, "feat/b");
+  const full = fullChecksRan(home);
+  moveMain(home, "news.txt", "main moved\n");
+  appendFileSync(join(folder(home), "roadmap.md"), "- c: Third\n");
+  step(home);
+  assert.ok(isAncestor(home, "main", "feat/a"), "the one it was on is pushed");
+  assert.equal(mailboxTip(home, "feat/b"), before);
+  assert.equal(taskState(home, "c"), undefined);
+  assertHeld(home);
+  assert.deepEqual(fullChecksRan(home), full);
+});
+
+test("ROL-R18: a pause that arrives during a stack's full check, which the environment then fails (75): neither the other stack's check nor the next item starts in that step", () => {
+  const home = makeHome("pause-before-item", { roadmap: "- a: First\n- d: Apart\n", settings: { fullCheckRuns: 1, fullCheckCommand: `${FULL_RECORD}; [ ! -e news.txt ] || { ${PAUSE_NOW}; exit 75; }` } });
+  buildAll(home, ["a", "d"]);
+  const checks = fullChecksRan(home).length;
+  moveMain(home, "news.txt", "main moved\n");
+  appendFileSync(join(folder(home), "roadmap.md"), "- b: Second\n");
+  assert.match(step(home).stdout, /: its full check could not be judged/);
+  assert.equal(fullChecksRan(home).length, checks + 1);
+  assert.equal(taskState(home, "b"), undefined);
+});
+
+test("ROL-R18, ROL-R6: a pause that arrives while the walk below a correction merges: that merge ends, the correction doesn't start", () => {
+  const home = stackOfThree("pause-walk", { modes: ["correct"], settings: { checkCommand: `! grep -qs corrected work-a.txt || ! [ -e work-b.txt ] || ${PAUSE_NOW}` } });
+  const upper = writeCorrection(home, "20270102T080000Z", "c");
+  writeCorrection(home, "20270102T090000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.ok(isAncestor(home, "feat/a", "feat/b"), "the merge under way is pushed");
+  assertHeld(home);
+  assert.deepEqual(correctionsIn(home), [upper]);
+});
+
+test("ROL-R18: paused, an upkeep that is due doesn't start", () => {
+  const home = makeHome("pause-upkeep", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  buildAll(home, ["a"]);
+  moveMain(home, "work-a.txt", "main own\n");
+  setGate(home, 0.95);
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "due");
+  pauseLoop(home);
+  setGate(home, 0.1);
+  assertHeld(home);
+  assert.equal(taskState(home, "a").upkeep.state, "due");
+  resumeLoop(home);
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "running");
+  settleUpkeep(home, "a");
+});
+
+test("ROL-R18: an upkeep session that runs when the pause arrives ends and is delivered", () => {
+  const home = makeHome("pause-upkeep-running", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "wait-resolve\n");
+  buildAll(home, ["a"]);
+  moveMain(home, "work-a.txt", "main own\n");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "running");
+  pauseLoop(home);
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "running", "not interrupted");
+  writeFileSync(join(home, "go"), "");
+  settleUpkeep(home, "a");
+  assert.ok(isAncestor(home, "main", "feat/a"));
+  assertHeld(home);
+});
+
+test("ROL-R18: paused, the impacts that a correction makes due don't start, and none is ended", () => {
+  const { home } = correctedStack("pause-impact");
+  pauseLoop(home);
+  assertHeld(home);
+  assert.deepEqual(impactSeen(home), []);
+  for (const id of ["b", "c"]) assert.equal(taskState(home, id).impact.state, "due", id);
+  resumeLoop(home);
+  step(home);
+  assert.equal(taskState(home, "b").impact.state, "running");
+  settleImpact(home, "b");
+});
+
+test("ROL-R18, ROL-R7: paused, a branch blocked by its check is not checked again when its base moves", () => {
+  const home = blockedByCheck("pause-recheck");
+  pauseLoop(home);
+  moveMain(home, "fixed.txt", "fixed\n");
+  assertHeld(home);
+  assert.equal(taskState(home, "a").state, "blocked");
+  resumeLoop(home);
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+});
+
+test("ROL-R18, DIR-R5, R16: paused, no fill and no builders' proof starts; the proof's request stays", () => {
+  const home = makeHome("pause-fill", { roadmap: "- a: First\n", fills: ["fill"], settings: { keepGoing: true, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a"]);
+  pauseLoop(home);
+  askProof(home, 2);
+  assertHeld(home);
+  assert.equal(fillCount(home), 0);
+  assert.ok(existsSync(requestOf(home)));
+});
+
+test("ROL-R18: a fill that runs when the pause arrives ends, and its items are merged back", () => {
+  const home = makeHome("pause-fill-running", { roadmap: "- a: First\n", fills: ["fill"], settings: { keepGoing: true } });
+  buildAll(home, ["a"]);
+  step(home);
+  pauseLoop(home);
+  settleFill(home);
+  assert.match(readFileSync(join(folder(home), "roadmap.md"), "utf8"), /^- b1: Next$/m);
+  assertHeld(home);
+  assert.equal(taskState(home, "b1"), undefined);
+});
+
+test("ROL-R18, FLW-R15: a paused loop still records a branch merged on main; what was built on it is not refreshed", () => {
+  const home = makeHome("pause-merge", { roadmap: STACK_OF_TWO });
+  buildAll(home, ["a", "b"]);
+  pauseLoop(home);
+  mergeInMailbox(home, "feat/a");
+  const upper = mailboxTip(home, "feat/b");
+  assert.match(run(home, "--once", "--dry-run", "shop").stdout, /\(dry run\) a: would retire feat\/a \(merged\)/);
+  assert.equal(localBranch(home, "feat/a"), true);
+  assert.match(step(home).stdout, /a: merged; feat\/a retired/);
+  assert.ok(taskState(home, "a").merged);
+  assert.equal(localBranch(home, "feat/a"), false);
+  assertHeld(home);
+  assert.equal(mailboxTip(home, "feat/b"), upper);
+});
+
+test("ROL-R18: a stop is answered while paused, and the next start is still paused", () => {
+  const home = buildingHome("pause-stop", { modes: ["sleep"] });
+  pauseLoop(home);
+  const since = pausedAt(home);
+  stopAll(home);
+  assert.deepEqual(results(home, "b"), ["stopped"]);
+  rmSync(join(folder(home), ".nbs-stop-requested"));
+  assertHeld(home);
+  assert.equal(pausedAt(home), since);
+  assert.equal(taskState(home, "b").state, "waiting");
+});
+
+test("ROL-R18: --dry-run on a paused loop says it, starts nothing and writes no status", () => {
+  const home = makeHome("pause-dry", { roadmap: "- a: First\n" });
+  pauseLoop(home);
+  const { stdout } = run(home, "--once", "--dry-run", "shop");
+  assert.ok(stdout.includes(`paused since ${pausedAt(home)}`), stdout);
+  assert.doesNotMatch(stdout, /would start/);
+  assert.equal(existsSync(join(folder(home), "status.json")), false);
+});
+
+test("ROL-R18: in its loop, the log says the pause once, and its end once; work starts again at the next step, with no restart", async () => {
+  const home = makeHome("pause-loop", { roadmap: "- a: First\n" });
+  pauseLoop(home);
+  const since = pausedAt(home);
+  const { output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "200" });
+  try {
+    await delay(5000);
+    assert.equal(taskState(home, "a"), undefined);
+    assert.equal(output.stdout.split(`paused since ${since}`).length, 2, output.stdout);
+    resumeLoop(home);
+    for (let index = 0; index < 150 && taskState(home, "a")?.state !== "done"; index += 1) await delay(100);
+    assert.equal(taskState(home, "a")?.state, "done", output.stdout);
+    assert.equal(output.stdout.split("the pause is over").length, 2, output.stdout);
+  } finally {
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    await within(exit, 20_000, "the loop's end");
+  }
+});
+
+test("ROL-R18, DIR-R6: paused with a builder free, no second item starts beside the one that runs", () => {
+  const home = makeHome("pause-slot", { roadmap: "- a: First\n  - areas: src/a\n- b: Second\n  - areas: src/b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  waitHalf(home, ["a"]);
+  pauseLoop(home);
+  assertHeld(home);
+  assert.ok(isRunning(home, "a"));
+  assert.equal(taskState(home, "b"), undefined);
+  resumeLoop(home);
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  waitHalf(home, ["b"]);
+  stopAll(home);
+});
+
+test("ROL-R18: a pause that arrives during a refresh: the impact session that is due doesn't start in that step", () => {
+  const { home } = correctedStack("pause-mid-impact", { settings: { checkCommand: `! grep -qs corrected work-a.txt || ! [ -e work-b.txt ] || ${PAUSE_NOW}` } });
+  step(home);
+  assert.ok(isAncestor(home, "feat/a", "feat/b"), "the refresh under way is pushed");
+  assertHeld(home);
+  assert.deepEqual(impactSeen(home), []);
+  assert.equal(taskState(home, "b").impact.state, "due");
+});
+
+test("ROL-R18, ROL-R16: paused while a session runs, a base that conflicts with a delivered branch interrupts nothing, and the status says why the branch waits", () => {
+  const home = repairHome("pause-repair");
+  pauseLoop(home);
+  moveMain(home, "work-a.txt", "main's own\n");
+  assertHeld(home);
+  assert.ok(isRunning(home, "z"));
+  assert.equal(existsSync(join(home, "interrupted")), false);
+  const { correctionWaits } = directorStatus(home);
+  assert.equal(correctionWaits.branch, "feat/a");
+  assert.match(correctionWaits.reason, /conflicts.*paused/);
+  resumeLoop(home);
+  step(home);
+  assert.deepEqual(results(home, "z"), ["interrupted"]);
+  stopAll(home);
+});
+
+/** The quota data is two hours old, so the gate runs a probe, during which the user's pause arrives. */
+const pauseDuringGate = (home) => {
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const old = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  for (const path of readdirSync(sessions).map((name) => join(sessions, name))) writeFileSync(path, readFileSync(path, "utf8").replace(/"written_at":"[^"]*"/g, `"written_at":"${old}"`));
+  writeFileSync(join(home, "probe.pauses"), "");
+};
+
+test("ROL-R18: a pause that arrives while the gate is asked for an upkeep: its session doesn't start before the resume", () => {
+  const home = makeHome("pause-gate-upkeep", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  buildAll(home, ["a"]);
+  moveMain(home, "work-a.txt", "main own\n");
+  pauseDuringGate(home);
+  assert.match(step(home).stdout, /a: its upkeep session waits: the director is paused since/);
+  assert.equal(taskState(home, "a").upkeep.state, "due");
+  assertHeld(home);
+  rmSync(join(home, "probe.pauses"));
+  resumeLoop(home);
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "running");
+  settleUpkeep(home, "a");
+});
+
+test("ROL-R18: a pause that arrives while the gate is asked for an impact: its session doesn't start", () => {
+  const { home } = correctedStack("pause-gate-impact");
+  pauseDuringGate(home);
+  assert.match(step(home).stdout, /b: its impact session waits: the director is paused since/);
+  assertHeld(home);
+  assert.deepEqual(impactSeen(home), []);
+  assert.equal(taskState(home, "b").impact.state, "due");
+});
+
+test("ROL-R18, ROL-R16: a pause that arrives while the gate is asked for a correction: the running session is not interrupted for it", () => {
+  const home = buildingHome("pause-gate-interrupt", { modes: ["correct"] });
+  const file = writeCorrection(home, "20270102T080000Z", "a");
+  pauseDuringGate(home);
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(directorStatus(home).correctionWaits.file, file);
+  assert.match(directorStatus(home).correctionWaits.reason, /paused/);
+  assertHeld(home);
+  assert.equal(existsSync(join(home, "interrupted")), false);
+  stopAll(home);
+});
+
+test("ROL-R18, DIR-R16: a pause that arrives during the cleanup before the builders' proof: no check of it runs, its request stays", () => {
+  const home = makeHome("pause-mid-proof", { roadmap: "- a: First\n", settings: { fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a"]);
+  askProof(home, 2);
+  writeFileSync(join(home, "bin", "docker"), `#!/bin/sh\n${PAUSE_NOW}\n`, { mode: 0o755 });
+  const before = workDone(home);
+  step(home);
+  assert.deepEqual(workDone(home), before);
+  assertHeld(home);
+  assert.ok(existsSync(requestOf(home)));
+});
+
+test("ROL-R18, ROL-R16: paused, the status names the oldest correction that waits, a session running or not", () => {
+  const home = buildingHome("pause-oldest", { modes: ["sleep"] });
+  pauseLoop(home);
+  const oldest = writeCorrection(home, "20270102T080000Z", "b");
+  writeCorrection(home, "20270102T090000Z", "a");
+  step(home);
+  assert.equal(directorStatus(home).correctionWaits.file, oldest);
+  stopAll(home);
+  rmSync(join(folder(home), ".nbs-stop-requested"));
+  step(home);
+  assert.equal(directorStatus(home).correctionWaits.file, oldest);
+});

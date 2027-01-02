@@ -31,6 +31,8 @@ import {
   planDirectorHost,
   planDirectorStartVm,
   planDirectorStopAtVm,
+  planDirectorPauseVm,
+  planDirectorResumeVm,
   planDirectorStopVm,
   planStartHost,
   planStartVm,
@@ -264,7 +266,7 @@ const stopWork = async (config, project, { dryRun, hostName }) => {
   return 0;
 };
 
-// CMD-R11, CMD-R12: nbs director start|stop, in a running VM. The host's side first, then the VM's from its probe.
+// CMD-R11, CMD-R12, CMD-R22: nbs director start|stop|pause|resume, in a running VM. The host's side first, then the VM's from its probe.
 const DIRECTOR_FAILURE_HINT = "Fix the cause and run the command again.";
 
 const applyDirectorAction = (config, project, state) => async (action) => {
@@ -277,6 +279,10 @@ const applyDirectorAction = (config, project, state) => async (action) => {
       return stopDirector(state.access, action);
     case "disableDirector":
       return disableDirector(state.access, action);
+    case "pauseDirector":
+      return runVmScript(state.access, action, "the director could not be paused");
+    case "resumeDirector":
+      return runVmScript(state.access, action, "the director could not be resumed");
     case "scheduleStop":
       return runVmScript(state.access, action, "the stop could not be scheduled");
     case "cancelScheduledStop":
@@ -286,10 +292,12 @@ const applyDirectorAction = (config, project, state) => async (action) => {
   }
 };
 
-// CMD-R13: what nbs director does in the VM: start, stop now, schedule the stop (--at) or cancel it (--cancel).
+// CMD-R13, CMD-R22: what nbs director does in the VM: start, stop now, pause, resume, schedule the stop (--at) or cancel it (--cancel).
 const DIRECTOR_VM_PLANS = {
   start: (project, vm) => planDirectorStartVm(project, vm),
   stop: (project, vm) => planDirectorStopVm(project, vm),
+  pause: (project, vm) => planDirectorPauseVm(project, vm),
+  resume: (project, vm) => planDirectorResumeVm(project, vm),
   schedule: (project, vm, stopAt) => planDirectorStopAtVm(project, vm, stopAt),
   cancel: (project, vm) => planDirectorCancelVm(project, vm),
 };
@@ -298,7 +306,7 @@ const directorKind = ({ action, stopAt, cancel }) => {
   if (cancel) return "cancel";
   return action;
 };
-const DIRECTOR_OPTIONS = { start: "", stop: "", schedule: " --at '%s'", cancel: " --cancel" };
+const DIRECTOR_OPTIONS = { start: "", stop: "", pause: "", resume: "", schedule: " --at '%s'", cancel: " --cancel" };
 
 const directorWork = async (config, project, { action, stopAt, cancel, dryRun, hostName }) => {
   const name = vmName(project.name);
