@@ -49,7 +49,7 @@ import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
-import { isSuiteCorrection, nextOnFault, suiteCorrectionName, suiteCorrectionsMade, suiteCorrectionText } from "./lib/suite-correction.mjs";
+import { isCorrectionOf, isSuiteCorrection, nextOnFault, suiteCorrectionName, suiteCorrectionsMade, suiteCorrectionText } from "./lib/suite-correction.mjs";
 import { isSuiteRunAlive, readSuiteRunEnd, startSuiteRun, stopSuiteRun, SUITE_ANSWER } from "./lib/suite-run.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
@@ -964,7 +964,7 @@ const correctionStep = (paths, project, settings, dryRun, roadmap, walkMerges = 
   return started ? "started" : "held";
 };
 
-/** ROL-R16: a correction due that waits, as the status file has it: { file } of a user's, or { branch } of a repair, and the reason. */
+/** ROL-R16: a correction due that waits, as the status file has it: { file } of a correction file, or { branch } of a repair, and the reason. */
 const waitOf = ({ file, branch, why }, reason) => (file === undefined ? { branch, reason: `${why}; ${reason}` } : { file, reason });
 /** A waiting correction in words, after "correction ". */
 const waitName = ({ file, branch }) => file ?? `of ${branch}`;
@@ -1021,7 +1021,7 @@ const interruptionOf = (paths, project, settings, { tasks, items, pausedAt, dryR
 
 /**
  * ROL-R16: the branches to repair, before an interrupted task goes on or an answer's session starts (ROL-R22: it would hold
- * them), unless a user's correction is due: it goes first. Bases first, each with the clean refreshes it needs below it
+ * them), unless a correction file is due: it goes first. Bases first, each with the clean refreshes it needs below it
  * (followStep's `only`): at most one session a step. Whether the step is used: a session started, a tip or a mark moved, so that
  * what is due is asked again, or a correction arrived, or was freed, meanwhile. When nothing could move (a repair that can't
  * start), what waited goes on.
@@ -1036,7 +1036,7 @@ const repairStep = (paths, project, settings, dryRun, items, arrivals) => {
   const view = correctionsView(paths, { names, tasks, items, tips });
   const due = correctionsDue(view, settings);
   if (due.length === 0 || due[0].file !== undefined) return false;
-  // No user's correction is due: a file that could start is an answer.
+  // No correction file is due: one that could start is an answer.
   const waiting = item?.id ?? nextRunnable(view)?.file;
   if (waiting === undefined) return false;
   if (dryRun) {
@@ -1950,12 +1950,16 @@ const writeSuiteRecord = (paths, branch, record) =>
     writeWhole(paths.folder, path, `${JSON.stringify(record, null, 2)}\n`);
   });
 
-/** The files of a task's corrections, pending, ended and refused: { name, text } each. */
-const correctionFilesOf = (paths, id) =>
-  ["", "done", "refused"].flatMap((sub) =>
-    correctionsIn(paths, sub)
-      .filter((name) => name.includes(`Z-${id}.md`))
-      .map((name) => ({ name, text: readFileSync(join(correctionsFolder(paths), sub, name), "utf8") })));
+/** A task's corrections, pending, ended and refused: `names`, whatever is there, and `files`, { name, text } each (FLW-D19: a folder or a link is no correction). */
+const correctionsOf = (paths, id) => {
+  const entries = ["", "done", "refused"]
+    .map((sub) => join(correctionsFolder(paths), sub))
+    .filter((folder) => existsSync(folder))
+    .flatMap((folder) => readdirSync(folder, { withFileTypes: true }))
+    .filter(({ name }) => isCorrectionOf(name, id));
+  const files = entries.filter((entry) => entry.isFile()).map(({ name, parentPath }) => ({ name, text: readFileSync(join(parentPath, name), "utf8") }));
+  return { names: entries.map(({ name }) => name), files };
+};
 
 /**
  * CHK-R5, CHK-D11: what the branch at fault of a stack gets (nextOnFault): the loop's own correction, written among the user's and
@@ -1963,7 +1967,7 @@ const correctionFilesOf = (paths, id) =>
  * files'. Whether anything was written.
  */
 const correctFault = (paths, { suiteCommand, suiteCorrections: limit }, { id, branch }, record, dryRun) => {
-  const files = correctionFilesOf(paths, id);
+  const { names, files } = correctionsOf(paths, id);
   const next = nextOnFault(record, { command: suiteCommand, made: suiteCorrectionsMade(files, id), limit });
   if (next === null) return false;
   if (dryRun) {
@@ -1976,7 +1980,7 @@ const correctFault = (paths, { suiteCommand, suiteCorrections: limit }, { id, br
     return wrote;
   }
   const { sha: tip, kind: command, note, log } = record;
-  const file = suiteCorrectionName(new Date(), id, files.map(({ name }) => name));
+  const file = suiteCorrectionName(new Date(), id, names);
   const text = suiteCorrectionText({ branch, tip, number: next.correct, limit, command, note, log, logText: readFrom(log, 0) });
   const isWritten = tryWrite(`corrections/${file}`, () => {
     mkdirSync(correctionsFolder(paths), { recursive: true });
@@ -1997,6 +2001,19 @@ const releaseBlocked = (paths, tasks) =>
     .map(({ branch, record }) => writeSuiteRecord(paths, branch, { ...record, state: "failed" }))
     .includes(true);
 
+/**
+ * CHK-D11: what the big tests' failures call for, written: each branch at fault corrected, or said to be failing
+ * (correctFault); the blocked ones released. `records`: each delivered task's, by id. Returns what was written, in words for
+ * the folder's commit, or null.
+ */
+const actOnFaults = (paths, settings, view, records, dryRun) => {
+  const { tasks } = view;
+  const atFault = suiteFaults(view).filter((id) => correctFault(paths, settings, tasks[id], records.get(id), dryRun));
+  const isReleased = !dryRun && releaseBlocked(paths, tasks);
+  if (atFault.length > 0) return `the big tests fail on ${listed(atFault.map((id) => tasks[id].branch))}`;
+  return isReleased ? "a correction of what the big tests fail on is blocked" : null;
+};
+
 /** CHK-D10: the folder of the results, there before any run: the host knows by it that this loop runs the big tests. */
 const makeSuitesFolder = (paths, { suiteCommand }) => {
   const suites = join(paths.folder, SUITES);
@@ -2005,7 +2022,8 @@ const makeSuitesFolder = (paths, { suiteCommand }) => {
 
 /**
  * CHK-D10, CHK-D11: the queue brought up to what the delivered branches need now, a failed stack's trace included, on the
- * mailbox as last fetched; gone once the project names no big tests. Returns its entries.
+ * mailbox as last fetched; gone once the project names no big tests. Then the branches at fault are acted on (actOnFaults: a
+ * correction may be written). Returns the queue's entries.
  */
 const queueSuites = (paths, settings, dryRun) => {
   const { checkout } = paths;
@@ -2027,12 +2045,16 @@ const queueSuites = (paths, settings, dryRun) => {
   const pending = new Set(pendingCorrections(paths).map((name) => parseCorrectionName(name)?.id));
   const correctionPending = (id) => pending.has(id);
   const hasOpenBase = (id) => followBase(tasks[id], tasks, merged) !== "main";
-  const view = { stacks, tasks, tips, when: settings.suiteWhen, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase };
+  const failsBelow = (id) => {
+    const base = followBase(tasks[id], tasks, merged);
+    const baseTip = tips.get(base);
+    return base !== "main" && suiteVerdict(readSuiteRecord(paths, base), baseTip) === "failed" && contains(checkout, baseTip, tips.get(tasks[id].branch));
+  };
+  const view = { stacks, tasks, tips, when: settings.suiteWhen, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow };
   const wanted = settings.suiteCommand === null ? [] : wantedSuites(view);
   const entries = queueAfter(before, wanted, new Date());
-  const corrected = suiteFaults(view).filter((id) => correctFault(paths, settings, tasks[id], records.get(id), dryRun));
-  const isReleased = !dryRun && releaseBlocked(paths, tasks);
-  const recordsNow = corrected.length > 0 ? readRecords() : records;
+  const acted = actOnFaults(paths, settings, view, records, dryRun);
+  const recordsNow = acted === null ? records : readRecords();
   const failed = delivered
     .filter((id) => suiteVerdictOf(id) === "failed")
     .map((id) => {
@@ -2040,7 +2062,7 @@ const queueSuites = (paths, settings, dryRun) => {
       return { branch: tasks[id].branch, tip, at, log, ...(state === "failed" ? {} : { state }) };
     });
   if (!dryRun) tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries, { when: settings.suiteWhen, failed }));
-  if (corrected.length > 0 || isReleased) tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${corrected.length > 0 ? `the big tests fail on ${listed(corrected.map((id) => tasks[id].branch))}` : "a correction of what the big tests fail on is blocked"}`.slice(0, 200)));
+  if (acted !== null) tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${acted}`.slice(0, 200)));
   return entries;
 };
 

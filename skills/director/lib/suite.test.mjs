@@ -8,8 +8,8 @@ const tasks = Object.fromEntries(["a", "b", "c", "z"].map((id) => [id, done(id)]
 const tips = new Map(Object.keys(tasks).map((id) => [`feat/${id}`, `tip-${id}`]));
 const member = (id, tip = `tip-${id}`) => ({ id, branch: `feat/${id}`, tip });
 /** What the queue should hold; `suites`, `fulls`: id → its verdict at its tip (a full pass unless said). */
-const viewOf = ({ stacks = [["a", "b", "c"], ["z"]], when = "stack", suites = {}, fulls = {}, known = tasks, refreshing = [], correcting = [], onOthers = [] } = {}) =>
-  ({ stacks, tasks: known, tips, when, suiteVerdictOf: (id) => suites[id], fullVerdictOf: (id) => (id in fulls ? fulls[id] : "pass"), followsSoon: (id) => refreshing.includes(id), correctionPending: (id) => correcting.includes(id), hasOpenBase: (id) => onOthers.includes(id) });
+const viewOf = ({ stacks = [["a", "b", "c"], ["z"]], when = "stack", suites = {}, fulls = {}, known = tasks, refreshing = [], correcting = [], onOthers = [], onFailing = [] } = {}) =>
+  ({ stacks, tasks: known, tips, when, suiteVerdictOf: (id) => suites[id], fullVerdictOf: (id) => (id in fulls ? fulls[id] : "pass"), followsSoon: (id) => refreshing.includes(id), correctionPending: (id) => correcting.includes(id), hasOpenBase: (id) => onOthers.includes(id), failsBelow: (id) => onFailing.includes(id) });
 const wanted = (given) => wantedSuites(viewOf(given));
 const faults = (given) => suiteFaults(viewOf(given));
 const summary = (entries) => entries.map(({ id, covers, waits }) => [id, covers.map((one) => one.id).join(" "), ...(waits === undefined ? [] : [waits])]);
@@ -95,6 +95,15 @@ test("CHK-D11: a pass above a branch that fails by itself doesn't clear it; a fa
 test("CHK-D11: a branch whose unmerged base is in no stack (its task is blocked, or it can't follow it) isn't blamed; one above a pass is", () => {
   assert.deepEqual(faults({ stacks: [["b", "c"]], suites: { b: "failed", c: "failed" }, onOthers: ["b", "c"] }), []);
   assert.deepEqual(faults({ stacks: [["b", "c"]], suites: { b: "passed", c: "failed" }, onOthers: ["b", "c"] }), ["c"]);
+});
+
+test("CHK-D11: a stack built on a branch outside it that is known to fail isn't traced, unless one of its branches passes: the failure is that one's", () => {
+  const given = { stacks: [["b", "c"]], onOthers: ["b", "c"] };
+  assert.deepEqual(wanted({ ...given, suites: { c: "failed" }, onFailing: ["b"] }), []);
+  assert.deepEqual(summary(wanted({ ...given, suites: { c: "failed" } })), [["b", "b"]], "nothing known of that branch");
+  const passing = { stacks: [["a", "b", "c"]], onOthers: ["a"], onFailing: ["a"], suites: { a: "passed", c: "failed" } };
+  assert.deepEqual(summary(wanted(passing)), [["b", "a b"]]);
+  assert.deepEqual(faults({ ...passing, suites: { ...passing.suites, b: "passed" } }), ["c"]);
 });
 
 test("CHK-D11: a stack one of whose branches has a correction to come, or that is about to move, is neither run nor blamed", () => {

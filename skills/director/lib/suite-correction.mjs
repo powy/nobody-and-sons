@@ -22,7 +22,7 @@ export const suiteCorrectionText = ({ branch, tip, number, limit, command, note,
   const tail = logTail(logText, QUOTED);
   return [
     `${HEADER}The project's big tests fail on ${branch} at ${tip.slice(0, 12)}, the lowest branch of its stack that fails them. This is correction ${number} of at most ${limit}, written by the director's loop: nobody reviewed the failure.`,
-    "Find the cause in this branch and fix it: a test is changed only when the test is what is wrong. Don't run the whole command yourself, big tests never run two at a time: the loop runs it again on the top of the stack once this correction is carried up. When the cause isn't in this branch (the command, the VM, main), change nothing and answer blocked, saying what it is.",
+    "Find the cause in this branch and fix it: a test is changed only when the test is what is wrong. Don't run the big tests' command, quoted below, yourself: they never run two at a time, and the loop runs them again on the top of the stack once this correction is carried up. The full check is still yours to run. When the cause isn't in this branch (the command, the VM, main), change nothing and answer blocked, saying what it is.",
     `The command, run in a clean copy of that commit:\n\n${indented(escapeControl(command))}`,
     `How it ended: ${note}\nIts whole log: ${log}`,
     tail === ""
@@ -37,8 +37,11 @@ export const suiteCorrectionName = (now, id, taken) => {
   return taken.includes(name) ? suiteCorrectionName(new Date(now.getTime() + 1000), id, taken) : name;
 };
 
-/** CHK-D11: how many of these files, { name, text } each, are the loop's own corrections of the task `id`; one renamed beside another of its name has a stamp after it. */
-export const suiteCorrectionsMade = (files, id) => files.filter(({ name, text }) => /^\d{8}T\d{6}Z$/.test(name.split(`-${id}.md`)[0]) && isSuiteCorrection(text)).length;
+/** Whether a file's name is a correction's of the task `id`; one set beside another of its name has a stamp after it. */
+export const isCorrectionOf = (name, id) => new RegExp(`^\\d{8}T\\d{6}Z-${id}\\.md`).test(name);
+
+/** CHK-D11: how many of these files, { name, text } each, are the loop's own corrections of the task `id`. */
+export const suiteCorrectionsMade = (files, id) => files.filter(({ name, text }) => isCorrectionOf(name, id) && isSuiteCorrection(text)).length;
 
 /**
  * CHK-R5, CHK-D11: what the branch at fault gets, by its record (which says its tip fails) and the corrections already `made`:

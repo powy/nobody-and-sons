@@ -7095,6 +7095,15 @@ test("CHK-D11: a correction that ends blocked is the user's: the branch is no lo
   assert.equal(suiteStarts(home).length, 2);
 });
 
+test("CHK-D11, FLW-D19: a folder and a dead link named as corrections of the branch at fault are no corrections: the loop goes on and writes its own", () => {
+  const home = suiteHome("suite-correction-strays", { roadmap: "- a: First\n", settings: { suiteCommand: `${SUITE_RECORD}; exit 3`, fullCheckRuns: 1 } });
+  buildAll(home, ["a"]);
+  mkdirSync(join(folder(home), "corrections", "done", "20270102T000000Z-a.md"), { recursive: true });
+  symlinkSync(join(home, "nowhere"), join(folder(home), "corrections", "20270102T000001Z-a.md"));
+  stepUntil(home, () => suiteRecordOf(home, "a")?.state === "correcting", "no correction was written");
+  assert.equal(suiteRecordOf(home, "a").corrections, 1);
+});
+
 test("CHK-D11: a dry run says the correction it would write, and writes none", () => {
   const home = suiteHome("suite-correction-dry", { roadmap: "- a: First\n", settings: { suiteCommand: `${SUITE_RECORD}; exit 3`, fullCheckRuns: 1 } });
   buildAll(home, ["a"]);
