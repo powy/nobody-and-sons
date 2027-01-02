@@ -82,6 +82,9 @@ export const freshStaging = (paths, { bundle, factoryUid }) => {
 /** A git command in the staging repo, hooks off (PRM-S3 reads its ancestry facts there; FLW-S7 pushes from it, `env`). */
 export const stagingGit = (staging, args, options) => inStaging(staging, args, options);
 
+/** The same without the user's or the system's configuration: no merge driver nor setting of the host changes what a merge gives. */
+export const checkingGit = (staging, env = {}) => (args) => stagingGit(staging, args, { env: { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+
 /** Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first). */
 const ghRepoEnv = ({ owner, repo }) => (owner && repo ? { GH_REPO: `${owner}/${repo}` } : {});
 

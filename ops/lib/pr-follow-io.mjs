@@ -5,7 +5,7 @@
 // resolved whose full check passed at that tip. The checkout is never touched: the push goes from the staging repo.
 import { spawnSync } from "node:child_process";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { checkoutGit, freshStaging, stagingGit, userEnv } from "./pr-io.mjs";
+import { checkingGit, checkoutGit, freshStaging, stagingGit, userEnv } from "./pr-io.mjs";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { MAX_JUDGED, directorForm, followCandidates, followDryRunLines, followLines, identityOf, newlyHeld, recordProblem, refreshOnly, resolutionHeld, resolutionProblem, resolvedElsewhere, short } from "./pr-follow-plan.mjs";
 import { judgedCommit, resolutionOf } from "./merge-check-io.mjs";
@@ -276,6 +276,3 @@ const judgeAdded = (staging, { sha, parents, branch, onGitHub, bases, identity, 
   const problem = resolutionProblem({ raw: raw.stdout, parents, onGitHub, files: resolution.files, others: resolution.others.map(shownFile), inBase, sharesUnmerged });
   return problem === null ? { resolution: { content, files: resolution.files } } : { reason: resolutionHeld(content, problem) };
 };
-
-/** FLW-D15 (review): git in the staging repo without the user's or the system's config, for the content check. */
-const checkingGit = (staging) => (args) => stagingGit(staging, args, { env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
