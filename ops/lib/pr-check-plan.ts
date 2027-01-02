@@ -2,7 +2,7 @@
 // and its two forms, the lines and the JSON document. What the checks of a batch find (BatchFacts) is described here for
 // every form of nbs pr. Pure: pr-batch-io.mjs makes the checks (readBatch).
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
-import type { BranchChecks, ChecksFacts, ChecksState } from "./pr-checks-plan.ts";
+import type { BranchChecks, BranchRecordFacts, ChecksState } from "./pr-checks-plan.ts";
 import { conflictText, documentConflicts, mergesSkippedLines } from "./pr-conflicts-plan.ts";
 import type { Conflict, MergeFacts, Unmergeable } from "./pr-conflicts-plan.ts";
 import { titleTypeNote } from "./pr-plan.mjs";
@@ -25,7 +25,7 @@ export type HeadPlace = "same" | "behind" | "ahead" | "diverged" | "elsewhere" |
 export type OpenPullRequest = { number: number; url: string | null; head: string | null; place: HeadPlace };
 
 /** What the checks of a batch found (pr-batch-io.mjs, readBatch). */
-export type BatchFacts = ChecksFacts & VmWorkFacts & MergeFacts & {
+export type BatchFacts = BranchRecordFacts & VmWorkFacts & MergeFacts & {
   /** the branches named, or every branch of the mailbox not in its main */
   names: string[];
   problems: Problem[];
@@ -106,7 +106,7 @@ const linesOf = (checked: CheckedBranch): string[] => {
   const typeNote = checked.title === null ? null : titleTypeNote(checked.branch, checked.title);
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(suite ? [`  suite: ${suiteText(suite)}`] : []),...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(unmergeable ? [`  ${conflictText(unmergeable)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(suite ? [`  suite: ${suiteText(suite)}`] : []), ...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(unmergeable ? [`  ${conflictText(unmergeable)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
 };
 
 /** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */

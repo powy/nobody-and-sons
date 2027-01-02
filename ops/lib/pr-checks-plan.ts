@@ -22,7 +22,7 @@ export type BranchChecks =
  * The checks of the branches to send, and the state copy's age in seconds (null: not known). suites: what the suite
  * proved for each of them; absent when the project names none, or its loop doesn't know it.
  */
-export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number | null; suites?: Map<string, BranchSuite> };
+export type BranchRecordFacts = { checks: Map<string, BranchChecks>; copyAge: number | null; suites?: Map<string, BranchSuite> };
 
 /** SND-Q4: the age in seconds past which the state copy is stale: the hourly pass's period. */
 const STALE_AFTER_SECONDS = 3600;
@@ -63,7 +63,7 @@ const duration = (seconds: number): string => {
 };
 
 /** SND-R3: a record's age in words; null: its time isn't known. */
-export const recordAge =(age: number | null): string => {
+export const recordAge = (age: number | null): string => {
   if (age === null) return "time unknown";
   return age < 0 ? "dated ahead of this host's clock" : `${duration(age)} ago`;
 };
@@ -86,7 +86,7 @@ export const copyAgeText = (copyAge: number | null): string =>
   copyAge === null ? "the state copy's age is not known" : `the state copy is ${duration(copyAge)} old${copyAge > STALE_AFTER_SECONDS ? ": stale" : ""}`;
 
 /** SND-R3, SND-D2: the approval's lines naming each of `names` without a full pass at its tip; none when all have one. */
-export const unprovenLines = (names: string[], { checks, copyAge }: ChecksFacts): string[] => {
+export const unprovenLines = (names: string[], { checks, copyAge }: BranchRecordFacts): string[] => {
   const unproven = names.flatMap((name) => {
     const found = checks.get(name);
     return found && found.state !== "full-pass" ? [`    ${shownValue(name)}: ${checksText(found)}`] : [];

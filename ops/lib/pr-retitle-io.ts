@@ -16,7 +16,7 @@ import { changesNothing, retitleDifferences, retitleLines, shownDifferences } fr
 import { retitledBranch } from "./pr-send-plan.ts";
 import type { CheckedPlan, GitHubPullRequest, PlanEntry, RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
 import { logAct } from "./pr-sent-io.ts";
-import { readBranchChecks, readVmWork } from "./state-copy-io.ts";
+import { readBranchRecords, readVmWork } from "./state-copy-io.ts";
 
 type GhOptions = Pick<PrepareOptions, "gh" | "timeoutMs">;
 type ReadOptions = GhOptions & Pick<PrepareOptions, "bundle" | "factoryUid">;
@@ -86,7 +86,7 @@ const readRetitle = (config: object, project: string, branch: string, { bundle, 
   const entry: PlanEntry = { name: branch, base, title: titled.title, body: fitBody(prBody(titled.content)), commit };
   const facts = {
     pullRequests: new Map(basePr ? [[base, placed(basePr, base)]] : []),
-    ...readBranchChecks(config, project, [{ name: branch, tip: commit }]),
+    ...readBranchRecords(config, project, [{ name: branch, tip: commit }]),
     ...readVmWork(config, project, [branch]),
   };
   return { main: refs.get("refs/heads/main") ?? null, entry, github, planned: retitledBranch(entry, facts, github), place: placed(listed, branch).place };

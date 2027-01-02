@@ -18,11 +18,11 @@ import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHe
 import { stop } from "./pr-result.ts";
 import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
-import { unsuitedLines } from "./pr-suite-plan.ts";
+import { suiteNotPassedLines } from "./pr-suite-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
-import { readBranchChecks, readVmWork } from "./state-copy-io.ts";
+import { readBranchRecords, readVmWork } from "./state-copy-io.ts";
 
 const HEADS = "refs/heads/";
 
@@ -301,7 +301,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     tips: new Map(held.map((name) => [name, refs.get(`${HEADS}${name}`)])),
     pullRequests: new Map([...[...sentBases].map(([name, pr]) => [name, openPullRequest(config, project, pr, refs.get(`${HEADS}${name}`))]), ...read.pullRequests]),
     lastPullRequests: read.lastPullRequests,
-    ...readBranchChecks(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
+    ...readBranchRecords(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
     ...readVmWork(config, project, toSend),
   };
   if (!judging) return facts;
@@ -448,7 +448,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     return { ok: true };
   }
   const sending = entries.map(({ name }) => name);
-  const notes = [...unprovenLines(sending, read), ...unsuitedLines(sending, read), ...vmWorkLines(sending, read), ...conflictNotes(sending, read)];
+  const notes = [...unprovenLines(sending, read), ...suiteNotPassedLines(sending, read), ...vmWorkLines(sending, read), ...conflictNotes(sending, read)];
   const listed = [...entries, ...nothing];
   if (prepare) return prepare({ entries, lines: sendLines(project, listed, notes), read });
   return sendApproved(config, project, entries, approvalLines(project, listed, notes), { gh, confirm, say });

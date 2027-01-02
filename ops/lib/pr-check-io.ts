@@ -13,7 +13,7 @@ import { stop } from "./pr-result.ts";
 import type { Result } from "./pr-result.ts";
 import { syncChecks } from "./pr-sync-io.mjs";
 import { unreadTasksLines } from "./pr-vm-work-plan.ts";
-import { readBranchChecks } from "./state-copy-io.ts";
+import { readBranchRecords } from "./state-copy-io.ts";
 
 export type CheckOptions = {
   /** has factory write a fresh branches.bundle (ADR-0015's wrapper), within a time limit of its own */
@@ -47,7 +47,7 @@ export const runCheck = (config: object, project: string, branches: string[], { 
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sudo.
   if (names.length && !accepted.length) {
-    if (sayDocument) sayDocument(documentOf({ ...NOTHING_READ, ...readBranchChecks(config, project, []), names, problems: refusedNames }));
+    if (sayDocument) sayDocument(documentOf({ ...NOTHING_READ, ...readBranchRecords(config, project, []), names, problems: refusedNames }));
     else problemLines(names, refusedNames).forEach(say);
     return stop(problemsHeadline(refusedNames));
   }

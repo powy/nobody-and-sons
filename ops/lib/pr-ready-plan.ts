@@ -5,7 +5,7 @@ import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import { conflictDetail, conflictReason } from "./pr-conflicts-plan.ts";
 import { newestPr } from "./pr-merged-plan.mjs";
 import { counted, problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
-import { askForSuite, lacksSuite, suiteText } from "./pr-suite-plan.ts";
+import { askForSuite, lacksSuitePass, suiteText } from "./pr-suite-plan.ts";
 
 /**
  * The last pull request of a branch without an open one. end: closed without a merge; merged, its head not in the
@@ -91,7 +91,7 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
     const [open, last] = [pullRequests.get(branch), lastPullRequests.get(branch)];
     return [
       checks?.state === "full-pass" ? null : "no full check at its tip",
-      lacksSuite(suite) ? "no suite passed at its tip" : null,
+      lacksSuitePass(suite) ? "no suite passed at its tip" : null,
       vmWork.some(({ moves }) => moves) ? "work waiting in its VM" : null,
       unmergeable ? conflictReason(unmergeable) : null,
       open ? openRefusal(open) : last ? endedRefusal(last) : null,
@@ -107,12 +107,12 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
  */
 const leftOutBranch = (project: string, { branch, notReady, checks, suite, vmWork, unmergeable, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
-  const unsuited = lacksSuite(suite) && !problems.length ? ` (suite: ${suiteText(suite)}; to ask for it: ${askForSuite(project)} ${shownValue(branch)})` : "";
+  const suiteNotPassed = lacksSuitePass(suite) && !problems.length ? ` (suite: ${suiteText(suite)}; to ask for it: ${askForSuite(project)} ${shownValue(branch)})` : "";
   const atWork = vmWork.length && !problems.length ? ` (vm: ${vmWork.map(({ text }) => text).join("; ")})` : "";
   const detail = unmergeable && !problems.length ? conflictDetail(unmergeable) : null;
   const conflict = detail === null ? "" : ` (${detail})`;
   const [first] = problemTexts([...realProblems(problems), ...problems]);
-  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${unsuited}${atWork}${conflict}`, ...(first === undefined ? [] : [`    ${first}`])];
+  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${suiteNotPassed}${atWork}${conflict}`, ...(first === undefined ? [] : [`    ${first}`])];
 };
 
 /**
@@ -136,6 +136,6 @@ export const choiceLine = (copyAge: number | null): string => `  chosen by the c
 export const nothingReadyLine = (project: string, branches: CheckedBranch[], copyAge: number | null): string => {
   if (!branches.length) return "every branch of the mailbox is in its main: nothing to send";
   const none = branches.length === 1 ? "the 1 branch not in main is not ready" : `none of the ${branches.length} branches not in main is ready`;
-  const ask = branches.some(({ suite }) => lacksSuite(suite)) ? `; ${askForSuite(project)} asks for the suite` : "";
+  const ask = branches.some(({ suite }) => lacksSuitePass(suite)) ? `; ${askForSuite(project)} asks for the suite` : "";
   return `${none} (${copyAgeText(copyAge)}): nothing was pushed; nbs pr ${project} --check says why${ask}`;
 };

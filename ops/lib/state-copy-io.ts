@@ -6,7 +6,7 @@ import { isPlainFolder, readChecksRecord, readSuiteRecord } from "./checks-recor
 import { readPlainFile } from "./host.mjs";
 import { workspacePaths } from "./layout.mjs";
 import { branchChecks, secondsSince } from "./pr-checks-plan.ts";
-import type { ChecksFacts } from "./pr-checks-plan.ts";
+import type { BranchRecordFacts } from "./pr-checks-plan.ts";
 import { branchSuite, namesSuite } from "./pr-suite-plan.ts";
 import { vmWorkOf } from "./pr-vm-work-plan.ts";
 import type { VmWorkFacts } from "./pr-vm-work-plan.ts";
@@ -24,7 +24,7 @@ const suitesFolder = (state: string): string | null => {
  * SND-R3: what the checks record, and the suite's when the project has one, prove of each branch for its tip in the
  * mailbox, and the copy's age, as of now.
  */
-export const readBranchChecks = (config: object, project: string, branches: Array<{ name: string; tip: string }>): ChecksFacts => {
+export const readBranchRecords = (config: object, project: string, branches: Array<{ name: string; tip: string }>): BranchRecordFacts => {
   const { logs, state } = workspacePaths(config, project);
   const now = new Date().toISOString();
   const copyAge = secondsSince(copyFacts(logs).copyAt, now);
