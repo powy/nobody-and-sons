@@ -107,7 +107,8 @@ export const runApprove = (config: object, project: string, digest: string, { dr
   const stopped = syncFirst(config, project, { dryRun, sync, say, promptless: true, timeoutMs });
   if (stopped) return stop(stopped);
   if (plan.kind === "retitle") return approveRetitle(config, project, plan, { digest, claim: () => claimPlan(folders, digest, plan.kind), dryRun, bundle, factoryUid, gh, say, timeoutMs });
-  const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, names, { bundle, factoryUid, gh, timeoutMs }));
+  const shownBases = plan.branches.flatMap(({ base, basePullRequest }) => (basePullRequest ? [{ name: base, pullRequest: basePullRequest.number }] : []));
+  const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, names, { bundle, factoryUid, gh, timeoutMs, shownBases }));
   if (read.error !== undefined) return stop(read.error);
   const moved = presentRefusal(project, plan, names, read);
   if (moved) return stop(moved);

@@ -57,11 +57,14 @@ const endedRefusal = ({ number, end }: LastPullRequest): string | null => {
 
 const baseNotReady = (base: string): string => `its base ${shownValue(base)} isn't ready`;
 
+/** PRM-D21: where the head of a base's open pull request stands when it holds the base's tip in the mailbox. */
+export const HOLDING_TIP: readonly HeadPlace[] = ["same", "ahead"];
+
 /** PRM-D21: a base that isn't ready counts only when its open pull request holds its tip in the mailbox; null: it does. */
 const baseRefusal = (base: string, pullRequest: OpenPullRequest | undefined): string | null => {
   const notReady = baseNotReady(base);
   if (!pullRequest) return notReady;
-  if (pullRequest.place === "same" || pullRequest.place === "ahead") return null;
+  if (HOLDING_TIP.includes(pullRequest.place)) return null;
   return `${notReady}, and its pull request #${pullRequest.number} ${pullRequest.place === "behind" ? "lacks its last commits" : "isn't known to hold its tip"}`;
 };
 

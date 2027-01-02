@@ -11,7 +11,7 @@ import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from 
 import { unprovenLines } from "./pr-checks-plan.ts";
 import { readMerges } from "./pr-conflicts-io.ts";
 import { conflictNotes } from "./pr-conflicts-plan.ts";
-import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
+import { endOf, HOLDING_TIP, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, reasonOf, shownValue } from "./pr-problems-plan.ts";
 import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
@@ -117,6 +117,23 @@ const readSentBases = (config, project, prsOf, refs, toSend, builtOn) => {
 };
 
 /**
+ * SND-R7: of the bases a plan shows with their open PR, those whose PR holds their tip now: {bases: [{name, under: the
+ * branches strictly under it}]}, or {error} when gh fails.
+ */
+const readShownBases = (config, project, prsOf, refs, { open, below }, shownBases) => {
+  const bases = [];
+  for (const { name, pullRequest } of shownBases.filter((base) => open.includes(base.name))) {
+    const listed = prsOf(name, "open");
+    if (listed.error) return { error: listed.error };
+    const pr = listed.prs.find(({ number }) => number === pullRequest);
+    const tipOf = (branch) => refs.get(`${HEADS}${branch}`);
+    if (!pr || !HOLDING_TIP.includes(headPlace(config, project, pr.headRefOid, tipOf(name)))) continue;
+    bases.push({ name, under: new Set([...below(name)].filter((other) => tipOf(other) !== tipOf(name))) });
+  }
+  return { bases };
+};
+
+/**
  * PRM-D21: the git of the repo that holds a PR's head: the staging repo, else the checkout (a commit made on the host);
  * undefined: neither.
  */
@@ -204,8 +221,11 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
  * timeoutMs: the limit of each gh call (none: waits). judging: how each branch's last PR ended, and which branches conflict
  * (SND-R13), are read too: for --check and --ready, and for a --prepare of named branches (SND-D20), never for named
  * branches approved on the terminal, nor their dry run.
+ * shownBases: for --approve, the bases left out of the plan that it shows with their open PR ([{name, pullRequest: its
+ * number}]). What is under one is on GitHub already, so it is no base to ask for: --ready judged the nearest base alone
+ * (SND-D18).
  */
-export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs, judging = false }) => {
+export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs, judging = false, shownBases = /** @type {Array<{ name: string, pullRequest: number }>} */ ([]) }) => {
   const paths = workspacePaths(config, project);
   let refs;
   try {
@@ -226,7 +246,10 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
   if (reader.error) return reader;
   const { prsOf } = reader;
   const below = new Map(toSend.map((name) => [name, ancestry.below(name)]));
-  const builtOn = (name) => open.filter((other) => other !== name && below.get(name).has(other));
+  const shown = readShownBases(config, project, prsOf, refs, ancestry, shownBases);
+  if (shown.error) return shown;
+  const alreadySent = (name, other) => !toSend.includes(other) && !shownBases.some((base) => base.name === other) && shown.bases.some((base) => below.get(name).has(base.name) && base.under.has(other));
+  const builtOn = (name) => open.filter((other) => other !== name && below.get(name).has(other) && !alreadySent(name, other));
   const sentBaseFacts = readSentBases(config, project, prsOf, refs, toSend, builtOn);
   if (sentBaseFacts.error) return sentBaseFacts;
   const { sentBases } = sentBaseFacts;
