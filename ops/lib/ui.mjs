@@ -65,7 +65,8 @@ export const parseBareBranches = (stdout) =>
     .map((ref) => ref.replace(/^refs\/heads\//, ""))
     .filter((name) => name !== "main");
 
-const sameSecret = (given, secret) => {
+/** Whether a secret or a token given is the one expected, compared in constant time. */
+export const sameSecret = (given, secret) => {
   if (typeof given !== "string") return false;
   const a = Buffer.from(given);
   const b = Buffer.from(secret);
