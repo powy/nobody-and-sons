@@ -28,6 +28,7 @@ import {
   startReal,
   terminalLines,
   latestRuns,
+  whatIsAsked,
   parseForm,
   runFileName,
   runOutcome,
@@ -57,9 +58,12 @@ import { portInUse } from "./ui-service-plan.ts";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
-import { classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
+import { callerOf, classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
 import { deviceFormTokens, isDeviceForm } from "./ui-device-forms.ts";
 import { withoutUnseen } from "./ui-devices.ts";
+import { giveOwnLine, routeForLog } from "./ui-audit.ts";
+import { appendAct, appendRefusal, readActs, readRefusals } from "./ui-audit-io.ts";
+import { devicesPage } from "./ui-devices-page.ts";
 import { DEVICE_COOKIE, DEVICE_DAYS, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
 import { pairDevice, readStore, recordSeen, removeUnseen } from "./ui-pairing-io.ts";
 
@@ -141,10 +145,11 @@ const currentRun = (server) => server.running ?? leftBehind(server);
 /**
  * UI-D10: takes the marker as a lock before the command starts (created only if absent, so two servers sharing the
  * runs folder never both get in; never through a link planted there). Retried once after a stale marker is removed.
+ * act: its id in the log of remote acts, when it has one: how another server tells that this act still runs (RMT-R8).
  * @returns {{ok: true} | {ok: false, running: object}}
  */
-const claimMarker = (server, action, started) => {
-  const marker = { bootId: server.bootId, holder: { pid: process.pid, start: startTimeOf(process.pid) }, pgid: null, pgidStart: null, label: action.label, started };
+const claimMarker = (server, action, started, act) => {
+  const marker = { bootId: server.bootId, holder: { pid: process.pid, start: startTimeOf(process.pid) }, pgid: null, pgidStart: null, label: action.label, started, act };
   for (const attempt of [1, 2]) {
     try {
       writeFileSync(markerPath(server), JSON.stringify(marker), { flag: "wx", mode: 0o600 });
@@ -220,6 +225,7 @@ const readFacts = (config) => {
     // PRN-R9: the hourly service's disks record (in its index: the user is in group factory) and prune's last report.
     disks: readDisksRecord(config),
     lastPrune: readRecord(join(userStatePaths(config, process.env, homedir()).prune, "last.json"), parseLastPrune),
+    remoteAccess: config.ui?.remote !== undefined,
     now: new Date(),
   };
 };
@@ -320,26 +326,66 @@ const pageWriter = (response) => {
   return { write, skipped: () => state.skipped };
 };
 
+/** LAY-R6: a change in the user's state folder, or why not while it has no place of its own. */
+const changeState = (server, change) => {
+  const refusal = userStateRefusal(server.config);
+  return refusal ? { ok: false, why: refusal } : change();
+};
+
+/**
+ * RMT-R8: what one form of a paired device leaves in the log of acts: start before its command starts, end with its
+ * result, or alone when nothing starts. An end that can't be written is only said in the server's own log.
+ */
+const actLog = (server, { name: device, login }, { what, project }) => {
+  const id = randomBytes(8).toString("hex");
+  const write = (result) => changeState(server, () => appendAct(server.devices, { id, time: new Date().toISOString(), device, login, what, project, result }));
+  const end = (result) => {
+    const written = write(result);
+    if (!written.ok) server.complain(`nbs ui: an act's result is not in the log of acts (${what}: ${result}): ${written.why}`);
+  };
+  return { id, start: () => write(null), end };
+};
+/** The local page's forms leave nothing in the log of remote acts. */
+const NOT_LOGGED = { id: undefined, start: () => ({ ok: true }), end: () => {} };
+
+/** A form that starts nothing: its page, and why in the log of acts. */
+const refuseForm = ({ log }, why, status, page, response) => {
+  log.end(`not started: ${why}`);
+  return send(response, status, page);
+};
+const busyWith = ({ label }) => `another command is running (${label})`;
+
 /**
  * UI-R4, UI-R5, UI-R9, UI-R10: one action: its output streamed into the page and written to its run file. A browser
  * that leaves only stops the page; the command goes on and its file is completed.
+ * @param {{formToken: import("./ui.mjs").FormToken, log: ReturnType<typeof actLog>}} sender what the answer's forms
+ *   carry, and where the act is logged (RMT-R8)
  */
-const run = async (server, action, formToken, response) => {
+const run = async (server, action, sender, response) => {
+  const { formToken, log } = sender;
   const started = new Date();
   const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
   // LAY-R6, LAY-R4: the run file goes in the instance folder's state/, which install-host makes, never this server.
   // RMT-Q8: the service starts a command only from merged code.
   const refused = userStateRefusal(server.config) ?? server.refuseRun?.() ?? null;
-  if (refused) return send(response, 409, refusalPage(409, refused));
+  if (refused) return refuseForm(sender, refused, 409, refusalPage(409, refused), response);
   mkdirSync(server.runs, { recursive: true, mode: 0o700 });
-  const claim = claimMarker(server, action, startedText);
+  const claim = claimMarker(server, action, startedText, log.id);
   if (!claim.ok) {
     const busy = admitRun(claim.running);
-    return send(response, busy.status, busy.page);
+    return refuseForm(sender, busyWith(claim.running), busy.status, busy.page, response);
+  }
+  // RMT-R8: no act without its first line.
+  const logged = log.start();
+  if (!logged.ok) {
+    releaseRun(server);
+    server.complain(`nbs ui: ${action.label} was not started, the log of acts can't be written: ${logged.why}`);
+    return send(response, 500, refusalPage(500, "the log of remote acts can't be written: nothing was started"));
   }
   // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
   if (!action.dryRun) server.pending = new Map();
-  server.running = { label: action.label, started: startedText, stop: null };
+  server.running = { label: action.label, started: startedText, stop: null, act: log.id };
+  let result = null;
   try {
     let fileError = null;
     const file = createWriteStream(`${server.runs}/${runFileName(started, action)}`, { flags: "wx", mode: 0o600 });
@@ -367,7 +413,9 @@ const run = async (server, action, formToken, response) => {
     });
     response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
     page.write(runPageStart(action));
-    const result = await ended;
+    result = await ended;
+    // Before the run is released: until then the act is shown as running.
+    log.end(runOutcome(result));
     file.end(`\n${action.script ?? "nbs"} ${runOutcome(result)}.\n`);
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
@@ -380,6 +428,7 @@ const run = async (server, action, formToken, response) => {
     const links = isPrepare(action) && result.status !== PREPARE_BUSY ? reportLinksHtml(reportsSince(reportEntries(server), started.getTime())) : "";
     if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs", links));
   } finally {
+    if (!result) log.end("result unknown: the interface failed, its own log says why");
     releaseRun(server);
     server.afterRun?.();
   }
@@ -395,24 +444,27 @@ const runRequest = async (server, request, response) => {
   const fields = parseForm(body) ?? {};
   const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
   if (refusal) return send(response, 403, refusalPage(403, refusal));
-  return runForm(server, fields, server.formToken, response);
+  return runForm(server, fields, { formToken: server.formToken, log: NOT_LOGGED }, response);
 };
 
-/** UI-R7, UI-R9: what a form asks, once its sender and its token are checked; formToken: for the page that answers. */
-const runForm = (server, fields, formToken, response) => {
+/** What names a form's action, its project and its host (uiAction). */
+const actionContext = ({ config }) => ({ projects: config.projects, hostName: config.hostName });
+
+/** UI-R7, UI-R9: what a form asks, once its sender and its token are checked; sender: see run. */
+const runForm = (server, fields, sender, response) => {
   const running = currentRun(server);
   // UI-R7: the real run of a dry run only through the token that run's page carried, used up as it starts (kept when refused).
   if (fields.real !== undefined) {
     const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
     server.pending = started.pending;
-    if (!started.ok) return send(response, started.status, started.page ?? refusalPage(started.status, started.error));
-    return run(server, started.action, formToken, response);
+    if (!started.ok) return refuseForm(sender, started.error ?? busyWith(running), started.status, started.page ?? refusalPage(started.status, started.error), response);
+    return run(server, started.action, sender, response);
   }
   const admitted = admitRun(running);
-  if (!admitted.ok) return send(response, admitted.status, admitted.page);
-  const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
-  if (!action.ok) return send(response, 400, refusalPage(400, action.error));
-  return run(server, action, formToken, response);
+  if (!admitted.ok) return refuseForm(sender, busyWith(running), admitted.status, admitted.page, response);
+  const action = uiAction(fields, actionContext(server));
+  if (!action.ok) return refuseForm(sender, action.error, 400, refusalPage(400, action.error), response);
+  return run(server, action, sender, response);
 };
 
 const isPrepare = (action) => action.action === "review-prepare" || action.action === "review-prepare-all";
@@ -454,27 +506,51 @@ const showStatic = (path, response) => {
   return file ? sendStatic(file, response) : send(response, 404, refusalPage(404));
 };
 
+/** RMT-R8: writes a line of the refusals' file. Any caller can cause one: that it can't be written is said once a minute at most. */
+const writeRefusal = (server, line) => {
+  const written = changeState(server, () => appendRefusal(server.devices, { time: new Date().toISOString(), ...line }));
+  if (!written.ok) complainOnceAMinute(server, "refusals", `nbs ui: a refused form is not in the log of refusals: ${written.why}`);
+};
+/** RMT-R8: one line for the refusals counted since the last, if any. */
+const writeRefusedMore = (server) => {
+  const count = server.refusedMore;
+  server.refusedMore = 0;
+  if (count > 0) writeRefusal(server, { count });
+};
+const COUNT_REFUSALS_MS = 60 * 1000;
+/** RMT-R8: a refused form, with a line of its own under an allowed login, ten a minute at most, or counted with the others. */
+const logRefusal = (server, path, { login, device }) => {
+  const own = login === undefined ? null : giveOwnLine(server.ownLines, performance.now());
+  if (own) {
+    server.ownLines = own;
+    return writeRefusal(server, { login, device: device?.name ?? null, route: routeForLog(path) });
+  }
+  if (server.refusedMore === 0) setTimeout(() => writeRefusedMore(server), COUNT_REFUSALS_MS).unref();
+  server.refusedMore += 1;
+};
+
 // RMT-D12: on the remote name every refusal is this one, whatever was wrong. The connection ends with it, always: a
 // body left unread is never waited for.
-const refuseRemote = (response) => send(response, 403, "", { Connection: "close" });
-
-/** LAY-R6: a change of the store of devices, or why not while the user's state has no folder of its own. */
-const changeDevices = async (server, change) => {
-  const refusal = userStateRefusal(server.config);
-  return refusal ? { ok: false, why: refusal } : change();
+const refuseRemote = (server, caller, path, request, response) => {
+  if (request.method === "POST") logRefusal(server, path, caller);
+  return send(response, 403, "", { Connection: "close" });
 };
 
 // RMT-R5: a code typed on the pair page: the right one gives the device its cookie. The reason of a refusal is for the
 // log only, and never holds what was typed.
-const pairRequest = async (server, request, response) => {
+const pairRequest = async (server, caller, path, request, response) => {
   const body = await readBody(request);
   const code = parseForm(body ?? "")?.code ?? "";
+  const { login } = caller;
+  // RMT-R8: written before the device is stored: no device without its line.
+  const record = ({ name, rights }, now) =>
+    appendAct(server.devices, { id: randomBytes(8).toString("hex"), time: now.toISOString(), device: name, login, what: "pair", project: null, result: rights === "actions" ? "paired, to read and act" : "paired, to read" });
   const paired = body === null
     ? { ok: false, why: "the form is too long, or was cut off" }
-    : await changeDevices(server, () => pairDevice(server.devices, { code, login: request.headers["tailscale-user-login"] }, () => new Date()));
+    : await changeState(server, () => pairDevice(server.devices, { code, login }, () => new Date(), record));
   if (paired.ok) return send(response, 303, "", { Location: "/", "Set-Cookie": deviceCookie(paired.secret) });
   server.complain(`nbs ui: a device was not paired: ${paired.why}`);
-  return refuseRemote(response);
+  return refuseRemote(server, caller, path, request, response);
 };
 
 const LOG_AGAIN_MS = 60 * 1000;
@@ -491,6 +567,7 @@ const complainOnceAMinute = (server, what, line) => {
 /**
  * RMT-R4: what this request may get, with the devices read from their store at each request of the remote name.
  * RMT-R6: the ones not seen for 90 days are no devices any more, for any path; `unseen` are those still in the store.
+ * `caller`: who sent it, on the remote name.
  */
 const accessOf = (server, path, request) => {
   const remote = server.config.ui?.remote;
@@ -499,13 +576,14 @@ const accessOf = (server, path, request) => {
   const inStore = stored?.ok ? stored.store.devices : [];
   const paired = stored?.ok ? withoutUnseen(stored.store, new Date()).devices : [];
   const devices = stored && !stored.ok ? null : paired;
-  const access = classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: performance.now() });
-  return { access, unseen: inStore.filter((device) => !paired.includes(device)) };
+  const sent = { remote, headers: request.headers, peer: request.socket.remoteAddress, devices };
+  const access = classifyRequest({ ...sent, port: server.port, method: request.method, path, locks: server.locks, now: performance.now() });
+  return { access, caller: stored ? callerOf(sent) : {}, unseen: inStore.filter((device) => !paired.includes(device)) };
 };
 
 /** RMT-R6: removes from the store the devices it still holds after 90 days unseen; when it can't, the next request tries again. */
 const cleanStore = async (server, unseen) => {
-  const removed = await changeDevices(server, () => removeUnseen(server.devices, () => new Date()));
+  const removed = await changeState(server, () => removeUnseen(server.devices, () => new Date()));
   const names = unseen.map(({ name }) => JSON.stringify(name)).join(", ");
   if (removed.ok) server.complain(`nbs ui: removed ${names}: not seen for ${DEVICE_DAYS} days`);
   else complainOnceAMinute(server, "unseen", `nbs ui: ${names}, not seen for ${DEVICE_DAYS} days, was not removed (it is refused all the same): ${removed.why}`);
@@ -524,7 +602,7 @@ const noteUnknownDevice = (server, login) => {
 const renewDevice = async (server, device, request, response) => {
   const now = new Date();
   if (!isSeenDue(device, now)) return;
-  const seen = await changeDevices(server, () => recordSeen(server.devices, device.id, now));
+  const seen = await changeState(server, () => recordSeen(server.devices, device.id, now));
   if (seen.ok) response.setHeader("Set-Cookie", deviceCookie(cookieValue(request.headers.cookie, DEVICE_COOKIE)));
   else complainOnceAMinute(server, "seen", `nbs ui: a device's last-seen time was not written: ${seen.why}`);
 };
@@ -533,21 +611,22 @@ const renewDevice = async (server, device, request, response) => {
 const runFromDevice = async (server, path, request, response) => {
   const body = await readBody(request);
   // RMT-R6: read again: the device may have been removed while it was sending its form.
-  const { access } = accessOf(server, path, request);
+  const { access, caller } = accessOf(server, path, request);
   const fields = parseForm(body ?? "") ?? {};
-  if (body === null || access.kind !== "action" || !isDeviceForm(server.formKey, access.device.id, fields)) return refuseRemote(response);
+  if (body === null || access.kind !== "action" || !isDeviceForm(server.formKey, access.device.id, fields)) return refuseRemote(server, caller, path, request, response);
   await renewDevice(server, access.device, request, response);
-  return runForm(server, fields, deviceFormTokens(server.formKey, access.device.id), response);
+  const log = actLog(server, access.device, whatIsAsked(server.pending, fields, actionContext(server)));
+  return runForm(server, fields, { formToken: deviceFormTokens(server.formKey, access.device.id), log }, response);
 };
 
 /** RMT-R4: a request on the remote name, by what classifyRequest said of it. */
-const serveRemote = async (server, access, path, request, response) => {
+const serveRemote = async (server, { access, caller }, path, request, response) => {
   if (access.kind === "pair-page") return send(response, 200, pairPage());
-  if (access.kind === "pair") return pairRequest(server, request, response);
+  if (access.kind === "pair") return pairRequest(server, caller, path, request, response);
   if (access.kind === "static") return sendStatic(access.file, response);
   if (access.kind === "refuse") {
     if (access.unknownDeviceOf !== undefined) noteUnknownDevice(server, access.unknownDeviceOf);
-    return refuseRemote(response);
+    return refuseRemote(server, caller, path, request, response);
   }
   if (access.kind === "action") return runFromDevice(server, path, request, response);
   await renewDevice(server, access.device, request, response);
@@ -555,10 +634,27 @@ const serveRemote = async (server, access, path, request, response) => {
   return showPage(server, path, access.device.rights === "actions" ? deviceFormTokens(server.formKey, access.device.id) : null, response);
 };
 
+/** RMT-R8: the paired devices and what they did; no such page without ui.remote. */
+const showDevices = (server, response) => {
+  if (!server.config.ui?.remote) return send(response, 404, refusalPage(404));
+  const stored = readStore(server.devices);
+  return send(
+    response,
+    200,
+    devicesPage({
+      devices: stored.ok ? { ok: true, devices: withoutUnseen(stored.store, new Date()).devices } : stored,
+      acts: readActs(server.devices),
+      refusals: readRefusals(server.devices),
+      running: currentRun(server)?.act,
+    }),
+  );
+};
+
 /** The page at a path of isPagePath, its forms carrying formToken (FormToken, ui.mjs). */
 const showPage = (server, path, formToken, response) => {
   if (path.startsWith("/reports/")) return showReport(server, path.slice("/reports/".length), response);
   if (path.startsWith("/runs/")) return showRun(server, path.slice("/runs/".length), response);
+  if (path === "/devices") return showDevices(server, response);
   return send(response, 200, renderHome({ ...readFacts(server.config), formToken, runs: keptRuns(server.runs) }));
 };
 
@@ -566,13 +662,13 @@ const showPage = (server, path, formToken, response) => {
 const route = async (server, request, response) => {
   // RMT-R4: the remote name has its own rules: the launch secret is not even looked at there.
   const path = requestPath(request.url);
-  const { access, unseen } = accessOf(server, path, request);
+  const { access, caller, unseen } = accessOf(server, path, request);
   if (unseen.length > 0) await cleanStore(server, unseen);
   if (access.kind === "misdirected") {
     complainOnceAMinute(server, "host", `nbs ui: a request for another address was refused (421). Its Host: ${hostForLog(request.headers.host)}`);
     return send(response, 421, refusalPage(421));
   }
-  if (access.kind !== "local") return serveRemote(server, access, path, request, response);
+  if (access.kind !== "local") return serveRemote(server, { access, caller }, path, request, response);
   const session = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
   if (session.kind === "refuse") return send(response, session.status, refusalPage(session.status));
   if (session.kind === "login") return send(response, 303, "", { Location: session.location, "Set-Cookie": session.setCookie });
@@ -629,7 +725,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       formKey: randomBytes(32),
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
-      // RMT-R5: the folder of the store of paired devices.
+      // RMT-R5, RMT-R8: the folder of the store of paired devices, and of the log of what they did.
       devices: userStatePaths(config, process.env, homedir()).ui,
       // PRV-R7: the review reports, where nbs review prepare writes them.
       reports: reports ?? userStatePaths(config, process.env, homedir()).reviews,
@@ -642,6 +738,9 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       pending: new Map(),
       // RMT-R12: the unknown device cookies counted by login, and the logins locked.
       locks: new Map(),
+      // RMT-R8: when the latest refusals got a line of their own, and how many more wait for the line that counts them.
+      ownLines: [],
+      refusedMore: 0,
       // When each line of complainOnceAMinute was last printed.
       complained: new Map(),
     };
@@ -649,11 +748,13 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
     // UI-D8: Ctrl-C (or SIGTERM) never cuts a command short by surprise: the first waits for the one running to end,
     // a second stops it with its whole process group. The command runs in a session of its own (UI-R4), so it doesn't
     // get the terminal's Ctrl-C itself.
+    const stopped = () => {
+      writeRefusedMore(state);
+      say("nbs ui stopped.");
+      process.exit(0);
+    };
     const quit = () => {
-      if (!state.running) {
-        say("nbs ui stopped.");
-        process.exit(0);
-      }
+      if (!state.running) return stopped();
       if (state.afterRun) {
         complain(`nbs ui: stopping ${state.running.label} now.`);
         state.running.stop?.();
@@ -661,10 +762,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       }
       server.close();
       complain(`nbs ui: waiting for ${state.running.label} to end, then stopping.${service ? "" : " Ctrl-C again stops it now."}`);
-      state.afterRun = () => {
-        say("nbs ui stopped.");
-        setImmediate(() => process.exit(0));
-      };
+      state.afterRun = () => setImmediate(stopped);
     };
     if (handleSignals) {
       process.on("SIGINT", quit);

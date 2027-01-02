@@ -70,7 +70,14 @@ before(() => {
   process.env.XDG_STATE_HOME = scratch;
   writeFileSync(stub, `import { existsSync, readFileSync } from "node:fs";
 const log = ${JSON.stringify(actsFile)};
-console.log("the log when the command starts: " + (existsSync(log) ? Buffer.from(readFileSync(log)).toString("base64") : "") + ";");
+const read = () => {
+  try {
+    return readFileSync(log).toString("base64");
+  } catch {
+    return "";
+  }
+};
+console.log("the log when the command starts: " + read() + ";");
 const wait = () => existsSync(${JSON.stringify(hold)}) && setTimeout(wait, 20);
 wait();
 `);

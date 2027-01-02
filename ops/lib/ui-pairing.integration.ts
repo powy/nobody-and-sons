@@ -664,8 +664,10 @@ test("RMT-R6, LAY-R6: while the user's state has no folder of its own, no device
   const { port, log } = await serve(split);
   const paired = await post(port, (await pair({ deviceName: "phone" }, split)).code);
   const cookie = String(paired.headers["set-cookie"]?.[0]).split("; ")[0];
+  const acting = await post(port, (await pair({ deviceName: "tablet", actions: true }, split)).code);
+  const tablet = String(acting.headers["set-cookie"]?.[0]).split("; ")[0];
   const written = JSON.parse(readFileSync(splitStore, "utf8"));
-  writeFileSync(splitStore, JSON.stringify({ ...written, devices: [{ ...written.devices[0], lastSeen: secondsAgo(61) }] }), { mode: 0o600 });
+  writeFileSync(splitStore, JSON.stringify({ ...written, devices: [{ ...written.devices[0], lastSeen: secondsAgo(61) }, written.devices[1]] }), { mode: 0o600 });
   // A link in the folder's place: the store can still be read through it, and must not be written.
   renameSync(instance, join(root, "elsewhere"));
   symlinkSync(join(root, "elsewhere"), instance);
@@ -681,6 +683,10 @@ test("RMT-R6, LAY-R6: while the user's state has no folder of its own, no device
   const files = () => readdirSync(join(instance, "state", "ui")).map((name) => [name, readFileSync(join(instance, "state", "ui", name), "utf8")]);
   const filesBefore = files();
   assertBareRefusal(await post(port, "CCCCC-DDDDD"), "its refusal not to be logged (RMT-R8)");
+  const home = await call(port, { path: "/", headers: { cookie: tablet } });
+  const token = home.body.match(/name="token" value="([^"]+)"><input type="hidden" name="action" value="factory-update"/)?.[1] ?? "";
+  const act = await call(port, { method: "POST", path: "/run", body: new URLSearchParams({ token, action: "factory-update" }).toString(), headers: { ...SAME_ORIGIN, cookie: tablet } });
+  assert.equal(act.status, 409, "nor an act that can't start");
   assert.deepEqual(files(), filesBefore);
   const forgotten = before.replace(/"lastSeen":"[^"]+"/, `"lastSeen":"${secondsAgo(91 * DAY_SECONDS)}"`);
   writeFileSync(splitStore, forgotten, { mode: 0o600 });

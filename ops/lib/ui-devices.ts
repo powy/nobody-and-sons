@@ -23,7 +23,7 @@ export const withoutDevice = (store: PairingStore, typed: string): { ok: true; s
 };
 
 /** A stored time, in UTC, to the minute. */
-const minuteOf = (time: string): string => new Date(time).toISOString().slice(0, 16).replace("T", " ");
+export const minuteOf = (time: string): string => new Date(time).toISOString().slice(0, 16).replace("T", " ");
 
 /** The lines of nbs ui devices: one a device under a heading, times in UTC; never anything of a secret. */
 export const deviceLines = (devices: Device[]): string[] => {

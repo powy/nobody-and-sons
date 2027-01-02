@@ -91,8 +91,17 @@ export const makeCode = (folder: string, { name: asked, rights }: { name: string
     return { ok: true, code, name: named.name };
   });
 
-/** Tries a code as typed. The right one makes a device of this login; its secret is only in the answer. `why` is for the log, never for the device. */
-export const pairDevice = (folder: string, { code: typed, login }: { code: string; login: string }, clock: () => Date): Promise<{ ok: true; secret: string } | Refused> =>
+/**
+ * Tries a code as typed. The right one makes a device of this login; its secret is only in the answer. `why` is for the
+ * log, never for the device. RMT-R8: `record` writes the pairing in the log of acts before the device is made; when it
+ * can't, there is no device and the code stays.
+ */
+export const pairDevice = (
+  folder: string,
+  { code: typed, login }: { code: string; login: string },
+  clock: () => Date,
+  record: (device: { name: string; rights: Rights }, now: Date) => { ok: true } | Refused = () => ({ ok: true }),
+): Promise<{ ok: true; secret: string } | Refused> =>
   changeStore(folder, "a device being paired", clock, (store, write, now) => {
     const counted = countTry(store, now);
     if (!counted.ok) return counted;
@@ -103,6 +112,8 @@ export const pairDevice = (folder: string, { code: typed, login }: { code: strin
       if (left !== counted.store) write(left);
       return { ok: false, why: left.code ? `a wrong code (try ${counted.code.tries})` : "a wrong code, the last try: the code is ended" };
     }
+    const recorded = record({ name: counted.code.name, rights: counted.code.rights }, now);
+    if (!recorded.ok) return recorded;
     const secret = randomBytes(32).toString("base64url");
     write(withDevice(counted.store, counted.code, { id: randomBytes(8).toString("hex"), login, secretHash: hashOfSecret(secret) }, now));
     return { ok: true, secret };
