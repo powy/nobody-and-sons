@@ -44,6 +44,15 @@ test("FLW-D21: an impact already due gets the new correction added (one session 
   assert.equal(again.impact.at, "2026-12-16T10:00:00.000Z");
 });
 
+test("ROL-R7: the same correction made due again takes its earlier entry's place, and is no more due where a session read it", () => {
+  const tasks = stack();
+  const [b] = impactsDue(tasks, correction, new Set()).filter((each) => each.id === "b");
+  const dueAgain = (changed) => impactsDue({ ...tasks, b: changed }, { ...correction, to: "f".repeat(40) }, new Set()).find((each) => each.id === "b");
+  assert.deepEqual(dueAgain(b).impact.corrections, [{ ...ENTRY, to: "f".repeat(40) }]);
+  const { impact, ...rest } = b;
+  assert.equal(dueAgain({ ...rest, impacts: [{ corrections: impact.corrections, result: "unchanged" }] }), undefined);
+});
+
 test("FLW-R11, FLW-D21: the next impact: bases first, only once ready (following, holding the correction), never above a base still due or under an upkeep; a merged one never", () => {
   const tasks = Object.fromEntries(Object.values(stack()).map((each) => [each.id, ["b", "c"].includes(each.id) ? { ...each, impact: { state: "due", corrections: [ENTRY], at: T0.toISOString() } } : each]));
   const order = ["a", "b", "c", "d"];

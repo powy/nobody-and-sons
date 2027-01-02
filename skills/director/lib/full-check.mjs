@@ -50,8 +50,12 @@ const FLAKY = `full check: passed ${FLAKY_RUN}`;
 export const flakyNote = (firstLog) => `${FLAKY} (the first run's log: ${firstLog})`;
 /** CHK-D7: what the checks record says of a check that failed at both runs. */
 export const failedTwiceNote = (firstLog, log) => `full check: failed at both its runs (logs: ${firstLog}, then ${log})`;
-/** CHK-D7: the review copy's line from a checks record's note: a flaky pass's, else undefined (a reused pass's isn't said there). */
+/** CHK-D7: a checks record's note when it is a flaky pass's, else undefined. */
 export const flakyLine = (note) => (note?.includes(FLAKY_RUN) ? note : undefined);
+/** ROL-R7: how a check run again for a base that moved is known, in a checks record's note and its review copy. */
+export const RECHECKED = "rechecked after its base moved";
+/** CHK-D7, ROL-R7: the review copy's line from a checks record's note: a flaky pass's or a re-check's, else undefined. */
+export const reviewCopyLine = (note) => (note?.includes(RECHECKED) ? note : flakyLine(note));
 /** CHK-D8: what the status file says of a refreshed branch until its stack's full check has run. */
 export const UNCHECKED = "not run since the refresh";
 /** CHK-D8: what its checks record says until then. */

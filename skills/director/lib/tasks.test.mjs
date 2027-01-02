@@ -99,6 +99,20 @@ test("DIR-R11: quota and stop wait without counting; blocked keeps the session's
   );
 });
 
+test("ROL-R7: a blocked attempt records what it failed on: its check, with the commit and the base's tip checked, or a question", () => {
+  const checked = { tip: "t1", baseTip: "m1", reviewTime: "5 min" };
+  const check = { command: "npm run full", log: "/s/a.check.log", tail: "boom" };
+  const last = (fields, maxAttempts = 1) => endAttempt(running, { now: at("2026-12-07T11:00:00Z"), reason: "r", ...fields }, maxAttempts).attempts.at(-1);
+  const onCheck = last({ result: "failed", check, checked });
+  assert.deepEqual([onCheck.failedOn, onCheck.checked], ["check", checked]);
+  for (const fields of [{ result: "blocked", question: "Which API?" }, { result: "blocked", question: "Docker?", check, checked }, { result: "failed" }]) {
+    const onQuestion = last(fields);
+    assert.deepEqual([onQuestion.failedOn, onQuestion.checked], ["question", undefined], JSON.stringify(fields));
+  }
+  // To be tried again, or done: nothing blocked.
+  for (const attempt of [last({ result: "failed", check, checked }, 2), last({ result: "done" })]) assert.deepEqual([attempt.failedOn, attempt.checked], [undefined, undefined]);
+});
+
 test("ROL-R16: a live session a correction interrupts ends interrupted, naming the correction; a stop, its time limit and its own answer win", () => {
   const interruptedFor = "20261227T080000Z-a.md";
   const result = judge({ alive: true, interruptedFor });

@@ -30,7 +30,7 @@ import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-r
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { parseStatus } from "./lib/status.mjs";
-import { belowFailsNote, checksHold, failedTwiceNote, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, throughNote, UNCHECKED, UNCHECKED_NOTE, unsetVerdict } from "./lib/full-check.mjs";
+import { belowFailsNote, checksHold, failedTwiceNote, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, reviewCopyLine, runsAgain, throughNote, UNCHECKED, UNCHECKED_NOTE, unsetVerdict } from "./lib/full-check.mjs";
 import { generalReviewLine, generalReviewText, generalReviewVerdict } from "./lib/general-review.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
 import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
@@ -42,7 +42,8 @@ import { baseMergeSubject, conflictText, followBase, followDue, followed, follow
 import { mustLeaveBranch } from "./lib/delivered.mjs";
 import { tasksBelow } from "./lib/stack-walk.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
-import { correctionEnded, correctionMoved, correctionPrompt, correctionsDue, nextCorrection, nextRunnable, parseCorrectionName, stuckCorrections, withCorrectionsHeld } from "./lib/corrections.mjs";
+import { correctionEnded, correctionMoved, correctionPrompt, correctionRechecked, correctionsDue, nextCorrection, nextRunnable, parseCorrectionName, stuckCorrections, withCorrectionsHeld } from "./lib/corrections.mjs";
+import { isBlockedByCheck, nextRecheck, recheckEnded, recheckedNote } from "./lib/recheck.mjs";
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
@@ -107,16 +108,30 @@ const isBaseMerge = (checkout, branch, { subject, tree, parents }) => {
   return merged.status === 0 && merged.out === tree;
 };
 
+/** One commit read: { commit, tree, parents, subject }, or { problem } when git can't. */
+const readCommit = (checkout, ref) => {
+  const shown = git(checkout, "show", "-s", "--format=%H%n%T%n%P%n%s", ref);
+  if (shown.status !== 0) return { problem: shown.err };
+  const [commit, tree, parents, subject] = shown.out.split("\n");
+  return { commit, tree, parents: parents.split(" ").filter(Boolean), subject: subject ?? "" };
+};
+
 /**
  * ROL-R2: the last commit the session left, from `ref` down, the loop's merges on top skipped (made before a retry,
  * FLW-R3): { commit, subject }, or { problem } when git can't read it.
  */
 const lastSessionCommit = (checkout, branch, ref) => {
-  const shown = git(checkout, "show", "-s", "--format=%H%n%T%n%P%n%s", ref);
-  if (shown.status !== 0) return { problem: shown.err };
-  const [commit, tree, parents, subject] = shown.out.split("\n");
-  const read = { commit, tree, parents: parents.split(" ").filter(Boolean), subject: subject ?? "" };
+  const read = readCommit(checkout, ref);
+  if (read.problem !== undefined) return read;
   return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
+};
+
+/** ROL-R7: whether `tip` is `from` with nothing on top but the loop's merges of the task's base, or of main: another branch's work was merged by hand. */
+const onlyBaseMerges = (checkout, task, from, tip) => {
+  if (tip === from) return true;
+  const read = readCommit(checkout, tip);
+  const isOwn = read.problem === undefined && [task.base ?? "main", "main"].includes(mergedBase(read.subject, task.branch)) && isBaseMerge(checkout, task.branch, read);
+  return isOwn && onlyBaseMerges(checkout, task, from, read.parents[0]);
 };
 
 /** ROL-R2: why the last commit of the task's branch isn't its report (lastCommitProblem), or null. */
@@ -177,7 +192,7 @@ const writeChecksRecord = (paths, task, fields) => {
   writeWhole(paths.folder, record, checksRecordText(checksRecord({ log: checkLogPath(paths, task), ...fields, at: new Date() })));
 };
 
-/** REV-R2, REV-D11: the branch's review document at `tip`, copied to reviews/<id>.md with its stack line, then the general review's (CUT-R6, `task.generalReview`) and the flaky check's (CHK-D7, from `note`). */
+/** REV-R2, REV-D11: the branch's review document at `tip`, copied to reviews/<id>.md with its stack line, then the general review's (CUT-R6, `task.generalReview`) and the check's, flaky or run again (CHK-D7, ROL-R7, from `note`). */
 const writeReviewCopy = (paths, task, checkout, tip, note) => {
   const added = mustGit(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", `origin/main...${tip}`, "--", "docs/reports/");
   const document = reviewDocumentOf(added.split("\n").filter(Boolean), task.id);
@@ -186,7 +201,7 @@ const writeReviewCopy = (paths, task, checkout, tip, note) => {
   // Its bytes as the branch holds them (git() trims what it reads).
   const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
   if (shown.status !== 0) throw new Error(`git show ${tip}:${document} in ${checkout}: ${String(shown.stderr).trim()}`);
-  const lines = [task.stack && stackLine(task.stack, task.base ?? "main"), generalReviewLine(task.generalReview), flakyLine(note)].filter(Boolean);
+  const lines = [task.stack && stackLine(task.stack, task.base ?? "main"), generalReviewLine(task.generalReview), reviewCopyLine(note)].filter(Boolean);
   writeWhole(paths.folder, copy, lines.length > 0 ? withStackLine(shown.stdout.toString("utf8"), lines.join("\n\n")) : shown.stdout);
 };
 
@@ -567,6 +582,21 @@ const judgeReviews = (paths, task, checkout) => {
   return generalReviewVerdict({ command: generalReviewCommand ?? null, logText, documentText, attempts: task.attempts, failure });
 };
 
+/** ROL-R7: the base's tip a commit of the task's branch holds: the last one merged into it; undefined when git can't tell (the base gone from the mailbox). */
+const heldBaseTip = (checkout, task, tip) => {
+  const held = git(checkout, "merge-base", `origin/${task.base ?? "main"}`, tip);
+  return held.status === 0 ? held.out : undefined;
+};
+
+/** The end of an attempt whose push failed, from git push's result: a refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails. */
+const pushFailure = (task, push) => {
+  const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
+  if (isPushRefused(push.err)) {
+    return { result: "blocked", reason: "the mailbox refused the push", question: `The mailbox refused the push of ${task.branch}: ${answer}. What should change?` };
+  }
+  return { result: "failed", reason: `the push to the mailbox failed: ${answer || `exit ${push.status}`}` };
+};
+
 /**
  * DIR-R8, CHK-R1: a done branch checked (fullCheckCommand, or its pass reused, CHK-D6) and pushed: the result as it
  * stands then. A failed check fails the attempt; a refused push blocks the task, the gate's answer in its question.
@@ -581,18 +611,13 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   dropOldPasses(paths);
   const reused = reusedPassNote(paths, task, settings, tip);
   const { failure, recordExtras } = reused === undefined ? runFullCheck(paths, task, settings, checkout, tip) : { failure: null, recordExtras: { note: reused } };
-  if (failure !== null) return failure;
+  // ROL-R7: what a re-check needs, should this failure block the task.
+  if (failure !== null) return { ...failure, checked: { tip, baseTip: heldBaseTip(checkout, task, tip), reviewTime: judged.reviewTime, generalReview } };
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
   // CUT-R6: `generalReview` stays on the task, for its review copy each time it is written again; undefined clears an earlier one.
   if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, { ...task, generalReview }, settings, checkout, tip, "full", recordExtras), workTip: tip, generalReview } };
-  const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
-  // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
-  // attempt, which is retried.
-  if (isPushRefused(push.err)) {
-    return { result: "blocked", reason: "the mailbox refused the push", question: `The mailbox refused the push of ${task.branch}: ${answer}. What should change?` };
-  }
-  return { result: "failed", reason: `the push to the mailbox failed: ${answer || `exit ${push.status}`}` };
+  return pushFailure(task, push);
 };
 
 /**
@@ -716,14 +741,15 @@ const endCorrection = (paths, task, file, result) => {
 
 /**
  * FLW-R11: a correction of `task` (as written) ended done with a new tip (`from`: its tip before) makes an impact due on
- * each done branch built on it; written here, committed with the task's end.
+ * each done branch built on it; written here, committed with the task's end. Whether all were written.
  */
 const makeImpactsDue = (paths, task, file, from) => {
-  if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return;
+  if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return true;
   const tasks = readTasks(paths.tasks);
   const due = impactsDue(tasks, { task: task.id, file, from, to: task.tip, now: new Date() }, mergedTasks(paths.checkout, tasks, { fetch: false }));
-  for (const each of due) tryWrite(`${each.id}: its task file`, () => writeTask(paths.tasks, each));
+  const written = due.filter((each) => tryWrite(`${each.id}: its task file`, () => writeTask(paths.tasks, each)));
   if (due.length) console.log(`${task.id}: an impact session will check ${listed(due.map((each) => each.branch))} against it`);
+  return written.length === due.length;
 };
 
 // ROL-R16: what git said of each pair of tips, "<base tip> <branch tip>" → mergeTreeVerdict's: neither ever changes, so a pair
@@ -1741,6 +1767,9 @@ const fullChecksMissing = (paths, { fullCheckCommand }, merged) => {
 /** FLW-D12: the tips whose arrival in main says a task is merged: its work tip, its tip. */
 const tipsOf = (task) => [workTipOf(task), task.tip].filter((tip) => tip !== undefined);
 
+/** FLW-D12: whether main, as last fetched, holds the task's pushed work. */
+const isInMain = (checkout) => (task) => tipsOf(task).some((tip) => contains(checkout, tip, "origin/main"));
+
 /** CHK-D8: whether the mailbox moved since the refreshes: a merged branch to retire, or a branch that no longer holds its base. */
 const refreshesDue = (checkout, { tasks, tips }, merged) =>
   [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
@@ -1799,7 +1828,7 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
   const checked = stack.slice(0, stack.indexOf(task.id) + 1).map((id) => read.tasks[id]);
   const run = runFullCheck(paths, task, settings, checkout, tip, { checkout, tips: checked.flatMap(tipsOf) });
   if (run.merged) {
-    const gone = checked.filter((one) => tipsOf(one).some((ownTip) => contains(checkout, ownTip, "origin/main")));
+    const gone = checked.filter(isInMain(checkout));
     console.log(`${task.id}: its full check is ended: ${listed(gone.map((one) => one.branch))} was merged meanwhile`);
     return true;
   }
@@ -1874,6 +1903,116 @@ const followStep = (paths, settings, dryRun, project, { correctionArrived, corre
     }
     if (!isImpactFirst && !isSessionStarted()) startDueImpact(paths, project, settings, readTasks(paths.tasks), tips, merged);
   }
+  return true;
+};
+
+// ---- ROL-S5: a branch blocked by its check, checked again when its base moved ----
+
+/** A base's tip merged into a branch's, no folder touched, in the words of the loop's merges (FLW-D16): { tip }, or { problem }: a conflict, or git's failure. */
+const mergeInMemory = (checkout, branch, { tip, base, baseTip }) => {
+  const merged = git(checkout, "merge-tree", "--write-tree", "--name-only", "--no-messages", tip, baseTip);
+  const [tree, ...files] = merged.out.split("\n").filter(Boolean);
+  const verdict = mergeTreeVerdict(merged);
+  if (verdict === "conflict") return { problem: `${base} conflicts with ${branch} (${listed(files)})` };
+  const commit = verdict === "clean" ? git(checkout, "commit-tree", tree, "-p", tip, "-p", baseTip, "-m", baseMergeSubject(base, branch)) : merged;
+  return commit.status === 0 ? { tip: commit.out } : { problem: `can't merge ${base} into ${branch}: ${commit.err.split("\n")[0] || "timed out"}` };
+};
+
+/**
+ * ROL-R7, ROL-D26: the commit to check again: the base merged into the one last checked, or into the mailbox's when an earlier
+ * re-check pushed it and its end was lost (the loop killed, the connection cut): { tip }, or mergeInMemory's { problem }.
+ */
+const recheckTip = (checkout, task, { base, baseTip, pushed }) => {
+  const { tip: checkedTip } = task.attempts.at(-1).checked;
+  const wasPushed = pushed !== undefined && onlyBaseMerges(checkout, task, checkedTip, pushed);
+  const tip = wasPushed ? pushed : checkedTip;
+  return contains(checkout, baseTip, tip) ? { tip } : mergeInMemory(checkout, task.branch, { tip, base, baseTip });
+};
+
+/**
+ * ROL-R7: the full check of recheckTip's commit, then its push: the re-check's end as recheckEnded takes it, with `pushed`, the
+ * task's new fields, when done; null when the branch was merged meanwhile. `pushed`: the branch's tip in the mailbox, if any. The
+ * local branch stays as it is.
+ */
+const recheck = (paths, task, settings, { base, baseTip, pushed }) => {
+  const { checkout } = paths;
+  const merge = recheckTip(checkout, task, { base, baseTip, pushed });
+  if (merge.problem !== undefined) return { result: "failed", reason: merge.problem };
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, merge.tip);
+  if (failure !== null) return failure;
+  if (mergedMeanwhile(checkout, task)) return null;
+  // REV-R3: the commit checked is the one pushed. No pre-push hook: it would run on the checkout's files, which are another commit's.
+  const push = git(checkout, "push", "-q", "--no-verify", "origin", `${merge.tip}:refs/heads/${task.branch}`);
+  if (push.status !== 0) return pushFailure(task, push);
+  const { generalReview } = task.attempts.at(-1).checked;
+  const records = recordPush(paths, { ...task, base, generalReview }, settings, checkout, merge.tip, "full", { ...recordExtras, note: recheckedNote({ base, baseTip }, recordExtras?.note) });
+  return { result: "done", pushed: { ...records, workTip: merge.tip, generalReview } };
+};
+
+// DSK-Q7: a re-check's end that couldn't be written (a full disk), { task, ended }: kept in this process, written before the next
+// step starts anything. After a restart the re-check is done again, from what it pushed (recheckTip).
+let unsavedRecheck = null;
+
+/**
+ * ROL-R7: a re-check's end written: the impacts a correction makes due (FLW-R11), first, so that none is lost if the loop dies here;
+ * the task; then, delivered, its local branch, which follows once the task says so (nextRecheck compares it). Whether the task was written.
+ */
+const saveRecheck = (paths, { task, ended }) => {
+  const isDone = ended.state === "done";
+  const { correction, reason } = ended.attempts.at(-1);
+  const hasImpacts = !isDone || !correction || makeImpactsDue(paths, ended, correction, task.tip);
+  if (!hasImpacts || !tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) {
+    unsavedRecheck = { task, ended };
+    return false;
+  }
+  unsavedRecheck = null;
+  if (isDone) {
+    // ROL-R8: delivered, it is checked out nowhere.
+    leaveDeliveredBranch(paths, false);
+    moveLocalBranch(paths.checkout, task.branch, ended.tip);
+  }
+  tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${task.id} ${ended.state}: ${reason}`.slice(0, 200)));
+  console.log(`${task.id}: ${reason}; task ${ended.state}`);
+  return true;
+};
+
+/**
+ * ROL-R7, ROL-D26: with no session running, one branch blocked by its check is checked again when its base moved (nextRecheck).
+ * After the refreshes: its base has its own base's tip by then. Returns whether the step was used.
+ */
+const recheckStep = (paths, settings, dryRun) => {
+  const { checkout } = paths;
+  const tasks = readTasks(paths.tasks);
+  if (settings.fullCheckCommand === null || existsSync(join(paths.folder, ".nbs-stop-requested")) || !Object.values(tasks).some(isBlockedByCheck)) return false;
+  const tips = mailboxTips(checkout, dryRun);
+  if (tips === null) return false;
+  const next = nextRecheck({
+    tasks,
+    merged: mergedTasks(checkout, tasks, { fetch: false }),
+    names: pendingCorrections(paths),
+    tips,
+    contains: (lower, upper) => contains(checkout, lower, upper),
+    localTip: (branch) => git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${branch}`).out,
+    isInMain: isInMain(checkout),
+  });
+  if (next === null) return false;
+  const task = tasks[next.id];
+  if (dryRun) {
+    console.log(`(dry run) ${task.id}: would check ${task.branch} again, ${next.base} merged in`);
+    return true;
+  }
+  console.log(`${task.id}: ${next.base} moved to ${next.baseTip.slice(0, 12)} since the check of ${task.branch} failed: checked again, without a session`);
+  const startedAt = new Date();
+  const outcome = recheck(paths, task, settings, { ...next, pushed: tips.get(task.branch) });
+  if (outcome === null) {
+    console.log(`${task.id}: ${task.branch} was merged meanwhile: nothing pushed`);
+    return true;
+  }
+  const now = new Date();
+  const ended = { ...recheckEnded(task, { ...next, ...outcome, startedAt, now }), ...(outcome.pushed ?? {}) };
+  const { correction, reason } = ended.attempts.at(-1);
+  const isCorrected = ended.state === "done" && correction !== undefined;
+  saveRecheck(paths, { task, ended: isCorrected ? correctionRechecked(ended, { file: correction, now, summary: reason, tip: ended.tip }) : ended });
   return true;
 };
 
@@ -2715,6 +2854,12 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
   const settings = parsedSettings.ok ? withAllowedBuilders(paths, parsedSettings.settings, dryRun) : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
+  // DSK-Q7: before the tasks are read; while it can't be written, nothing starts on what the file still says.
+  if (unsavedRecheck !== null && !saveRecheck(paths, unsavedRecheck) && !stopRequested) {
+    // DSK-R1: what may free the space it lacks.
+    diskHeld(paths, [], dryRun);
+    return { state: "idle", settings };
+  }
   const tasks = readTasks(paths.tasks);
   const items = roadmap.ok ? roadmap.items : [];
   // ROL-R16: with wrong settings nothing starts, a correction included: nothing is interrupted for it.
@@ -2806,6 +2951,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (correctionArrived() || correctionFreed()) return { state: "running", settings };
   // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
   if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
+  if (settings && running.length === 0 && recheckStep(paths, settings, dryRun)) return { state: "idle", settings };
   // `resumed` held (ROL-R16): no other item goes before the interrupted one.
   if (!parsedSettings.ok || !roadmap.ok || resumed === "held") {
     // CHK-D8: no item can start: the stacks' checks go on.

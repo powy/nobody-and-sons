@@ -220,6 +220,12 @@ export const correctionEnded = (task, { file, receivedAt, startedAt, now, result
   corrections: [...(task.corrections ?? []), { file, receivedAt, startedAt, endedAt: now.toISOString(), result, summary, ...(tip ? { tip } : {}) }],
 });
 
+/** ROL-R7: the task once the correction `file`, ended blocked by its check, passed its re-check: its record says done, with the tip pushed. */
+export const correctionRechecked = (task, { file, now, summary, tip }) => ({
+  ...task,
+  corrections: (task.corrections ?? []).map((record) => (record.file === file ? { ...record, endedAt: now.toISOString(), result: "done", summary, tip } : record)),
+});
+
 /**
  * FLW-R9, R10: the correction session's prompt: its rules (CORRECTION.md), the remark's path (never its text), the
  * task's branch and place, the question a blocked task asked, the merged task a new one corrects, the conflict to merge
