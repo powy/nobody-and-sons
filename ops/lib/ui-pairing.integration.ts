@@ -334,7 +334,7 @@ const pairPhone = async (port: number, fields: object = {}): Promise<string> => 
 const setLastSeen = (lastSeen: string) => writeFileSync(storeFile, JSON.stringify({ ...store(), devices: store().devices.map((device: object) => ({ ...device, lastSeen })) }), { mode: 0o600 });
 const secondsAgo = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
 
-test("RMT-R4, RMT-R11: a paired device reads the home page, a run and a report on the remote name, and nothing else", async () => {
+test("RMT-R4, RMT-R11: a device that only reads gets the home page, a run and a report on the remote name, and nothing else", async () => {
   startAgain();
   const RUN = "2027-01-02T10-00-00-000Z_stop_shop_real.log";
   const REPORT = "2027-01-02T100000Z.md";
@@ -350,11 +350,7 @@ test("RMT-R4, RMT-R11: a paired device reads the home page, a run and a report o
   const home = await call(port, { path: "/", headers });
   assert.equal(home.status, 200);
   assert.ok(home.body.includes("secret-host") && home.body.includes("me/shop") && home.body.includes(RUN), home.body);
-  const acting = await pairPhone(port, { deviceName: "tablet", actions: true });
-  for (const page of [home, await call(port, { path: "/", headers: { cookie: acting } })]) {
-    assert.equal(page.status, 200);
-    assert.doesNotMatch(page.body, /<form|name="token"/);
-  }
+  assert.doesNotMatch(home.body, /<form|name="token"/);
   assert.equal(home.headers["cache-control"], "no-store");
   assert.equal((await call(port, { path: `/runs/${RUN}`, headers })).body, "the run's text");
   assert.equal((await call(port, { path: `/reports/shop/${REPORT}`, headers })).body, "the report's text");

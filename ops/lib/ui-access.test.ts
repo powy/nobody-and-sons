@@ -54,10 +54,30 @@ test("RMT-R4: a device gets the pages and the static files only, and nothing by 
   for (const cookie of [PHONE, TABLET]) {
     assert.equal(ask({ path: STYLE, cookie }).kind, "static");
     for (const path of ["/run", "/runs", "/reports", "/devices", "/static/0011/ui.css", "/favicon.ico", null]) assert.deepEqual(ask({ path, cookie }), REFUSED, String(path));
-    for (const method of ["POST", "HEAD", "PUT", "DELETE", "OPTIONS", undefined]) {
+    for (const method of ["HEAD", "PUT", "DELETE", "OPTIONS", undefined]) {
       for (const path of [...PAGES, "/run", STYLE]) assert.deepEqual(ask({ method, path, cookie, headers: SAME_ORIGIN }), REFUSED, `${method} ${path}`);
     }
   }
+});
+
+/** What a form sent to /run by a device paired to act gets, unless said otherwise. */
+const act = (asked: Asked = {}): Access => ask({ method: "POST", path: "/run", cookie: TABLET, ...asked, headers: { ...SAME_ORIGIN, ...asked.headers } });
+
+test("RMT-R7: a form sent to /run by a device paired to act is taken, its login locked or not", () => {
+  for (const locks of [new Map(), LOCKED]) assert.deepEqual(act({ locks }), { kind: "action", device: tablet });
+});
+
+test("RMT-R7: a form from a device that only reads, or sent anywhere else, is refused and not counted", () => {
+  for (const path of [...PAGES, STYLE, "/run/", "/runs", "/devices", null]) {
+    for (const cookie of [PHONE, TABLET]) assert.deepEqual(act({ path, cookie }), REFUSED, `${path} ${cookie}`);
+  }
+  assert.deepEqual(act({ cookie: PHONE }), REFUSED);
+});
+
+test("RMT-R7: a form for /run needs all that a page needs: a loopback peer, an allowed login, a device of that very login", () => {
+  for (const asked of [{ peer: "192.168.1.5" }, { headers: { "tailscale-user-login": "you@example.com" } }, { cookie: undefined }, { cookie: LAUNCH }, { devices: null }]) assert.deepEqual(act(asked), REFUSED, JSON.stringify(asked));
+  assert.deepEqual(act({ cookie: UNKNOWN }), COUNTED);
+  assert.deepEqual(act({ login: OTHER }), { kind: "refuse", unknownDeviceOf: OTHER });
 });
 
 test("RMT-R4: a peer that isn't loopback, or a login that isn't allowed, is refused whatever it asks and holds", () => {
@@ -111,13 +131,14 @@ test("RMT-R4, RMT-R12: the pair page and the static files need no device cookie,
   assert.deepEqual(ask({ path: "/static/0011/ui.css" }), REFUSED, "not a file of the list");
 });
 
-test("RMT-R5: a code is taken only from the pair page itself: same origin, both headers there and exact", () => {
+test("RMT-R5, RMT-R7: a code or an action is taken only from the interface's own page: same origin, both headers there and exact", () => {
   const wrong = [
     { "sec-fetch-site": undefined }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "none" }, { "sec-fetch-site": "cross-site" },
     { origin: undefined }, { origin: "null" }, { origin: `http://${remote.name}` }, { origin: `https://${remote.name}:443` }, { origin: "https://other.tail1234.ts.net" }, { origin: `https://${remote.name}.evil.example` },
   ];
   for (const headers of wrong) {
     for (const cookie of [PHONE, UNKNOWN, undefined]) assert.deepEqual(ask({ method: "POST", path: "/pair", cookie, headers: { ...SAME_ORIGIN, ...headers } }), REFUSED, `${JSON.stringify(headers)} ${cookie}`);
+    assert.deepEqual(act({ headers }), REFUSED, `/run ${JSON.stringify(headers)}`);
   }
 });
 
