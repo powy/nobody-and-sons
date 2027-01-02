@@ -11,6 +11,8 @@ import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from 
 import { unprovenLines } from "./pr-checks-plan.ts";
 import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
+import { logSend } from "./pr-sent-io.ts";
+import { sendResult } from "./pr-sent-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
@@ -331,11 +333,10 @@ export const syncFirst = (config, project, { dryRun, sync, say, promptless, time
 };
 
 /**
- * PRM-D15, SND-R7: the approved branches sent in order, until one fails. Options: gh, say, and gitEnv and timeoutMs as
- * sendBranch takes them. Returns {reached: [{branch, tip, base, pullRequest}] (those whose commit is on GitHub, as the
- * log of sends names them), sent: the names of those sent whole, failure: {name, error}, or null}.
+ * The approved branches sent in order, until one fails: {reached: [{branch, tip, base, pullRequest}] (those whose commit
+ * is on GitHub), sent: the names of those sent whole, failure: {name, error}, or null}.
  */
-export const sendEntries = (config, project, entries, { gh, say, gitEnv, timeoutMs }) => {
+const sendUntilFailure = (config, project, entries, { gh, say, gitEnv, timeoutMs }) => {
   const reached = [];
   const sent = [];
   for (const { name, base, title, body, commit, openPr } of entries) {
@@ -348,10 +349,22 @@ export const sendEntries = (config, project, entries, { gh, say, gitEnv, timeout
   return { reached, sent, failure: null };
 };
 
+/**
+ * PRM-D15, SND-R7, SND-R11: the approved branches sent in order, until one fails, then the send's line in the log.
+ * Options: approved ("terminal", or the plan's digest), gh, say, and gitEnv and timeoutMs as sendBranch takes them.
+ * Returns {reached, sent, failure}, as sendUntilFailure. A line that can't be written is said, and undoes nothing.
+ */
+export const sendEntries = (config, project, entries, { approved, gh, say, gitEnv, timeoutMs }) => {
+  const done = sendUntilFailure(config, project, entries, { gh, say, gitEnv, timeoutMs });
+  const unwritten = logSend(config, project, { approved, branches: done.reached, result: sendResult(done.failure === null, done.reached) });
+  if (unwritten) say(unwritten);
+  return done;
+};
+
 /** PRM-D15: the lines shown, the one question asked, then each branch of entries sent, in order. Returns {ok, error?}. */
 export const sendApproved = (config, project, entries, lines, { gh, confirm, say }) => {
   if (!confirm(lines.map(printable))) return stop("not approved: nothing was pushed");
-  const { sent, failure } = sendEntries(config, project, entries, { gh, say });
+  const { sent, failure } = sendEntries(config, project, entries, { approved: "terminal", gh, say });
   return failure ? stop(`${failure.name}: ${failure.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`) : { ok: true };
 };
 

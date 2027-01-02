@@ -2,9 +2,10 @@
 // user: the plan --prepare wrote, compared with the present state after every check of a send, then sent as it is
 // written, once. It asks nothing and never waits for anybody: no prompt, a time limit on each command.
 import { existsSync, lstatSync, mkdirSync, renameSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { readPlainFile } from "./host.mjs";
-import { checkoutPath } from "./layout.mjs";
+import { checkoutPath, userStatePaths } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
 import { planDifferences, prepareAgain, readSendPlan } from "./pr-approve-plan.ts";
 import type { PresentState } from "./pr-approve-plan.ts";
@@ -19,6 +20,7 @@ import { planFileName } from "./pr-send-plan.ts";
 import type { PlannedBranch, SendPlan } from "./pr-send-plan.ts";
 import { sendFolders } from "./pr-send-folders.ts";
 import type { SendFolders } from "./pr-send-folders.ts";
+import { sentAt } from "./pr-sent-io.ts";
 import { promptlessEnvFor } from "./pr-sync-io.mjs";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
 import { userStateRefusal } from "./user-state.mjs";
@@ -32,11 +34,12 @@ const PLAN_MAX = 32 * 1024 * 1024;
 const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-const usedRefusal = (): string => "this plan was used: a plan is used once; prepare another";
+/** SND-R7: what a used plan is answered, dated by its line in the log. at: null without one (a send interrupted, or not logged). */
+const usedRefusal = (at: string | null): string => `this plan was used${at === null ? "" : ` on ${at.slice(0, 10)} at ${at.slice(11, 16)} UTC`}: a plan is used once; prepare another`;
 
 /** The plan's text, or why there is none to read. A used one is looked for first: a copy put back is used all the same. */
-const readPlanText = ({ plans, sent }: SendFolders, project: string, digest: string): { text: string } | { error: string } => {
-  if (existsSync(join(sent, planFileName(digest)))) return { error: usedRefusal() };
+const readPlanText = ({ plans, sent, log }: SendFolders, project: string, digest: string): { text: string } | { error: string } => {
+  if (existsSync(join(sent, planFileName(digest)))) return { error: usedRefusal(sentAt(log, digest)) };
   const path = join(plans, planFileName(digest));
   const text = readPlainFile(path, PLAN_MAX);
   if (typeof text === "string") return { text };
@@ -48,14 +51,14 @@ const readPlanText = ({ plans, sent }: SendFolders, project: string, digest: str
  * SND-R7: the plan moved to sent/, which makes it used: of two runs, only the one whose rename succeeds sends. Returns
  * why this one may not, or null.
  */
-const claimPlan = ({ plans, sent }: SendFolders, digest: string): string | null => {
+const claimPlan = ({ plans, sent, log }: SendFolders, digest: string): string | null => {
   const used = join(sent, planFileName(digest));
   try {
     mkdirSync(sent, { recursive: true, mode: 0o700 });
     renameSync(join(plans, planFileName(digest)), used);
     return null;
   } catch (error) {
-    return existsSync(used) ? usedRefusal() : `the plan can't be moved to ${sent}: ${reasonOf(error)}: nothing was sent`;
+    return existsSync(used) ? usedRefusal(sentAt(log, digest)) : `the plan can't be moved to ${sent}: ${reasonOf(error)}: nothing was sent`;
   }
 };
 
@@ -91,7 +94,7 @@ export const runApprove = (config: object, project: string, digest: string, { dr
   const say = (line: string): void => sayRaw(printable(line));
   const refusal = userStateRefusal(config) ?? sendRefusal(config, sync);
   if (refusal) return stop(refusal);
-  const folders = sendFolders(config, project);
+  const folders = sendFolders(userStatePaths(config, process.env, homedir()).sent, project);
   const file = readPlanText(folders, project, digest);
   if ("error" in file) return stop(file.error);
   const held = readSendPlan(file.text, { digest, project, now: Date.now() });
@@ -115,6 +118,6 @@ export const runApprove = (config: object, project: string, digest: string, { dr
   const notClaimed = claimPlan(folders, digest);
   if (notClaimed) return stop(notClaimed);
   lines.forEach(say);
-  const { failure, ...done } = sendEntries(config, project, entries, { gh, say, gitEnv: promptlessEnvFor(checkoutPath(config, project)), timeoutMs });
+  const { failure, ...done } = sendEntries(config, project, entries, { approved: digest, gh, say, gitEnv: promptlessEnvFor(checkoutPath(config, project)), timeoutMs });
   return failure ? stop(failureText(project, names, { ...done, failure })) : { ok: true };
 };
