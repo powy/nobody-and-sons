@@ -32,11 +32,20 @@ export const conflictReason = (unmergeable: Unmergeable): string => {
   return `conflicts with ${unmergeable.with === null ? "the branches before it" : shownValue(unmergeable.with)}`;
 };
 
-/** The same, with its details: the files, or git's own words. */
+/** The files in conflict, the others counted; empty when git names none. */
+const filesText = ({ files, more }: Conflict): string => `${files.map(shownValue).join(", ")}${more ? ` and ${more} more` : ""}`;
+
+/** The reason with its details: the files, or git's own words. */
 export const conflictText = (unmergeable: Unmergeable): string => {
-  if ("error" in unmergeable) return `${conflictReason(unmergeable)}: ${shownValue(unmergeable.error)}`;
-  const { files, more } = unmergeable;
-  return `${conflictReason(unmergeable)}${files.length ? ` in ${files.map(shownValue).join(", ")}` : ""}${more ? ` and ${more} more` : ""}`;
+  const reason = conflictReason(unmergeable);
+  if ("error" in unmergeable) return `${reason}: ${shownValue(unmergeable.error)}`;
+  return unmergeable.files.length ? `${reason} in ${filesText(unmergeable)}` : reason;
+};
+
+/** The details alone, for a line that gives the reason already; null without any. */
+export const conflictDetail = (unmergeable: Unmergeable): string | null => {
+  if ("error" in unmergeable) return `git: ${shownValue(unmergeable.error)}`;
+  return unmergeable.files.length ? `files: ${filesText(unmergeable)}` : null;
 };
 
 /** The line of a list or an approval when no branch was merged, without its indent; none when they were. */

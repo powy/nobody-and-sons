@@ -4,6 +4,7 @@ import type { BatchFacts, CheckedBranch, HeadPlace, OpenPullRequest } from "./pr
 import { checkedBranches } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
 import { conflictIn } from "./pr-conflicts-plan.ts";
+import type { Unmergeable } from "./pr-conflicts-plan.ts";
 import { notChecked, problem } from "./pr-problems-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
 import { choiceLine, endOf, lastEndedPr, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
@@ -216,4 +217,11 @@ test("SND-R13: no branch above one that conflicts is ready, though the open pull
   const found = reasons(stack, facts);
   assert.ok(found["feat/two"]?.includes("its base feat/one isn't ready"), String(found["feat/two"]));
   assert.deepEqual(found["feat/three"], ["its base feat/two isn't ready"]);
+});
+
+test("SND-R13: a branch left out says its conflict once, then the files, or git's words", () => {
+  const lineOf = (why: Unmergeable): string | undefined => leftOutLines("shop", judged([["feat/a", "main"]], { unmergeable: new Map([["feat/a", why]]) }))[1];
+  assert.equal(lineOf(conflictIn("main", ["a", "b", "c", "d", "e", "f"])), "    feat/a: conflicts with main (files: a, b, c, d, e and 1 more)");
+  assert.equal(lineOf(conflictIn("main", [])), "    feat/a: conflicts with main");
+  assert.equal(lineOf({ error: "fatal: x" }), "    feat/a: git can't merge it (git: fatal: x)");
 });

@@ -1,6 +1,6 @@
 // Integration test of the conflicts between the branches of a batch (SND-R13), as nbs pr --check, --ready and --prepare
-// say them, on scratch repos: GitHub stood in for by a local bare `origin`, gh by a stub that lists no pull request,
-// ADR-0015's wrapper by a call to bundleBranches as the current user, factory's uid by the current user's.
+// say them, on scratch repos: GitHub stood in for by a local bare `origin`, gh by a stub that lists those of
+// prs.json, ADR-0015's wrapper by a call to bundleBranches as the current user, factory's uid by the current user's.
 // Prerequisites: git 2.38 or later on the PATH. Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -50,8 +50,8 @@ const fresh = () => {
   git(scratch, "clone", "-q", "--bare", seed, origin);
   git(scratch, "clone", "-q", origin, checkout);
   git(scratch, "clone", "-q", "--bare", seed, paths.mailbox);
-  const gh = executable(join(tools, "gh"), ['if [ "$2" = list ]; then echo "[]"; else echo https://example.invalid/me/shop/pull/1; fi']);
-  return { project, paths, checkout, origin, seed, options: { bundle: () => bundleBranches(config, project), factoryUid: process.getuid(), gh, sync: () => ({ ok: true }) } };
+  const gh = executable(join(tools, "gh"), [`if [ "$2" = list ]; then cat ${join(tools, "prs.json")} 2>/dev/null || echo "[]"; else echo https://example.invalid/me/shop/pull/1; fi`]);
+  return { project, paths, checkout, origin, tools, seed, options: { bundle: () => bundleBranches(config, project), factoryUid: process.getuid(), gh, sync: () => ({ ok: true }) } };
 };
 
 /** A branch of the mailbox made from `from`, with one commit that writes `files` (path → content; null: removed). */
@@ -372,4 +372,64 @@ test("SND-R13: no merge driver of the user's git configuration is started", () =
     process.env.HOME = userHome;
   }
   assert.equal(existsSync(ran), false);
+});
+
+test("SND-R13, SND-Q10: a base already sent isn't merged for a branch on it that can't go: the ready ones after it still go first", () => {
+  const p = fresh();
+  addBranch(p, "feat/aaa", { "shared.txt": shared({ 10: "from aaa" }) });
+  addBranch(p, "feat/sent", { "shared.txt": shared({ 3: "from sent" }) });
+  addBranch(p, "feat/top", { "shared.txt": shared({ 3: "from sent", 10: "from top" }) }, "feat/sent");
+  addBranch(p, "fix/late", { "shared.txt": shared({ 3: "from late" }) });
+  passed(p, "feat/aaa", "feat/sent", "feat/top", "fix/late");
+  const head = git(p.seed, "rev-parse", "feat/sent");
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 5, state: "OPEN", headRefName: "feat/sent", baseRefName: "main", headRefOid: head, url: "https://example.invalid/me/shop/pull/5" }]));
+  const { said } = checking(p);
+  assert.equal(under(said, "feat/aaa").at(-1), "  ready");
+  assert.equal(under(said, "fix/late").at(-1), "  ready", said.join("\n"));
+  assert.deepEqual(conflictsSaid(under(said, "feat/top")), ["  conflicts with feat/aaa in shared.txt"]);
+  assert.deepEqual(conflictsSaid(under(said, "feat/sent")), ["  conflicts with fix/late in shared.txt"]);
+});
+
+test("SND-R13: without a main in the mailbox, one line says that conflicts weren't checked, and no branch is kept out for it", () => {
+  const p = fresh();
+  addBranch(p, "feat/a", { "a.txt": "a\n" });
+  passed(p, "feat/a");
+  git(scratch, `--git-dir=${p.paths.mailbox}`, "update-ref", "-d", "refs/heads/main");
+  const skipped = (lines) => lines.filter((line) => /conflicts.*not checked.*no main/.test(line)).length;
+  const { said } = checking(p);
+  assert.equal(skipped(said), 1, said.join("\n"));
+  assert.doesNotMatch(under(said, "feat/a").join("\n"), /conflict|merge/);
+  assert.equal(under(said, "feat/a").at(-1), "  ready");
+  const { branches, notes } = documentOf(p);
+  assert.equal(skipped(notes), 1, notes.join("\n"));
+  assert.deepEqual(branches.get("feat/a").conflicts, []);
+});
+
+test("SND-R13: merges that take too long are ended: the branches not merged yet aren't ready, and nothing stays held", () => {
+  const p = fresh();
+  for (const name of ["a", "b", "c"]) addBranch(p, `feat/${name}`, { [`${name}.txt`]: "x\n" });
+  passed(p, "feat/a", "feat/b", "feat/c");
+  const slow = join(scratch, `slow-git-${p.project}`);
+  mkdirSync(slow);
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const tip = git(p.seed, "rev-parse", "feat/b");
+  executable(join(slow, "git"), [`case " $* " in *" merge-tree "*" ${tip} "*) exec sleep 60;; esac`, `exec ${real} "$@"`]);
+  const path = process.env.PATH;
+  process.env.PATH = `${slow}${delimiter}${path}`;
+  const said = [];
+  try {
+    const started = Date.now();
+    const result = runCheck(config, p.project, [], { ...p.options, timeoutMs: 3000, say: (line) => said.push(line) });
+    assert.equal(result.ok, true, result.error);
+    assert.ok(Date.now() - started < 30_000, "one limit for all the merges");
+  } finally {
+    process.env.PATH = path;
+  }
+  assert.equal(under(said, "feat/a").at(-1), "  ready");
+  for (const name of ["feat/b", "feat/c"]) {
+    assert.match(under(said, name).join("\n"), /merge[^\n]*3 s[^\n]*\n {2}not ready: /, said.join("\n"));
+    assert.doesNotMatch(under(said, name).join("\n"), /conflicts with/);
+  }
+  assert.equal(existsSync(join(p.paths.staging, "nbs-merge-objects")), false);
+  assert.equal(existsSync(join(p.paths.userDrop, "sync.lock")), false);
 });

@@ -25,7 +25,7 @@ const mergeTreeNamingFiles = (git, parents) => git([...MERGE_SETTINGS, "merge-tr
 /**
  * SND-R13: the same merge, its conflicts named: { tree } when clean, { files } in conflict (none when git names none),
  * { error } otherwise, with tooOld for a git that doesn't know --write-tree (before 2.38: its usage, exit 129).
- * @returns {{ tree: string, files?: undefined, tooOld?: undefined } | { files: string[], tree?: undefined, tooOld?: undefined } | { error: string, tooOld: boolean, tree?: undefined, files?: undefined }}
+ * @returns {{ tree: string, files?: undefined, error?: undefined, tooOld?: undefined } | { files: string[], tree?: undefined, error?: undefined, tooOld?: undefined } | { error: string, tooOld: boolean, tree?: undefined, files?: undefined }}
  */
 export const mergeNamingFiles = (git, parents) => {
   const merged = mergeTreeNamingFiles(git, parents);

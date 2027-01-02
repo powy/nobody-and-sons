@@ -210,7 +210,8 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
  * what readMerges gives}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name
  * (SND-R2).
  * timeoutMs: the limit of each gh call (none: waits). judging: how each branch's last PR ended, and which branches conflict
- * (SND-R13), are read too: only for what judges a branch ready, never for a send of named branches.
+ * (SND-R13), are read too: for --check and --ready, and for a --prepare of named branches (SND-D20), never for named
+ * branches approved on the terminal, nor their dry run.
  */
 export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs, judging = false }) => {
   const paths = workspacePaths(config, project);
@@ -272,7 +273,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
   };
   if (!judging) return facts;
   try {
-    return { ...facts, ...readMerges(paths.staging, facts) };
+    return { ...facts, ...readMerges(paths.staging, facts, timeoutMs) };
   } catch (error) {
     return { error: `the merges that look for conflicts can't be made: ${reasonOf(error)}` };
   }

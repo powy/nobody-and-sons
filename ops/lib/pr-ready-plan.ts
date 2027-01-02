@@ -2,7 +2,7 @@
 // SND-Q2, SND-Q8). Pure: pr-batch-io.mjs reads the facts, pr-ready-io.ts sends.
 import type { CheckedBranch, HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
-import { conflictReason, conflictText } from "./pr-conflicts-plan.ts";
+import { conflictDetail, conflictReason } from "./pr-conflicts-plan.ts";
 import { newestPr } from "./pr-merged-plan.mjs";
 import { counted, problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 
@@ -100,7 +100,8 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
 const leftOutBranch = ({ branch, notReady, checks, vmWork, unmergeable, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
   const atWork = vmWork.length && !problems.length ? ` (vm: ${vmWork.map(({ text }) => text).join("; ")})` : "";
-  const conflict = unmergeable && !problems.length ? ` (${conflictText(unmergeable)})` : "";
+  const detail = unmergeable && !problems.length ? conflictDetail(unmergeable) : null;
+  const conflict = detail === null ? "" : ` (${detail})`;
   const [first] = problemTexts([...realProblems(problems), ...problems]);
   return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${atWork}${conflict}`, ...(first === undefined ? [] : [`    ${first}`])];
 };
