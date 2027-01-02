@@ -29,7 +29,7 @@ const RECORD_FIELDS = new Set([
 ]);
 
 /** A JSON object's fields, or null when the text isn't one. */
-const fieldsOf = (source: string): Fields | null => {
+export const fieldsOf = (source: string): Fields | null => {
   try {
     const value: unknown = JSON.parse(source);
     return isObject(value) ? value : null;
@@ -49,10 +49,13 @@ export const parseDeliveredRecord = (source: string, id: string): { record: Fiel
 };
 
 /** ROL-R5: the question of a record's last correction when it ended blocked, which nothing has answered yet; or null. */
-export const blockedQuestion = ({ corrections }: Fields): string | null => {
+const blockedQuestion = ({ corrections }: Fields): string | null => {
   const last: unknown = Array.isArray(corrections) ? corrections.at(-1) : undefined;
   return isObject(last) && last.result === "blocked" && typeof last.question === "string" && last.question.trim() !== "" ? last.question : null;
 };
+
+/** REV-R8: whether the question a view shows is in its record (the file that holds it whole), not in the task file. */
+export const isRecordQuestion = (question: string, record: Fields | undefined): boolean => record !== undefined && blockedQuestion(record) === question;
 
 /**
  * ROL-R4: a delivered task as its record leaves it. A field the record owns and doesn't have is gone, whatever the task
@@ -71,7 +74,8 @@ export const taskView = (task: Fields, record: Fields): Fields => {
 
 /**
  * A task file's text as its parsers are to read it: the view's with a record, the same text without one, or when it
- * isn't a task's (the parser then says what is wrong).
+ * isn't a task's (the parser then says what is wrong). Throws a RangeError on a file nested too deep to be written again,
+ * which JSON.parse reads all the same.
  */
 export const viewSource = (source: string, record: Fields | null): string => {
   const task = record === null ? null : fieldsOf(source);

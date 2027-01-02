@@ -29,7 +29,7 @@ export type TimesReport = {
   since: string | null;
   items: ItemTimes[];
   delivered: { count: number; medianMs: number | null; meanMs: number | null; perDay: { day: string; count: number }[] };
-  /** the task files that couldn't be read, and why */
+  /** the task files that couldn't be read, and why; the delivered records too (ROL-R4), whose items are in the report */
   notes: string[];
 };
 

@@ -141,6 +141,39 @@ test("ROL-R4, REV-R8: a record that can't be read is said, and its task file is 
   }
 });
 
+test("ROL-R4, REV-R8: a record or a task file nested too deep to be written again is noted; nothing fails", async () => {
+  const deep = (value) => JSON.stringify(value).replace('"DEEP"', () => "[".repeat(30_000) + "]".repeat(30_000));
+  for (const [inTask, inRecord] of [[{}, { stack: "DEEP" }], [{ other: "DEEP" }, {}]]) {
+    const w = world({ tasks: { cart: {} }, delivered: { cart: {} } });
+    writeFileSync(join(w.state, "tasks", "cart.json"), deep(task("cart", { reviewTime: "from the task file", ...inTask })));
+    writeFileSync(join(w.state, "delivered", "cart.json"), deep(record("cart", inRecord)));
+    const text = reportOf(w);
+    assert.match(text, /delivered\/cart\.json not read: it or its task file is nested too deep; tasks\/cart\.json read alone/);
+    assert.match(text, /from the task file/);
+    assert.match(await timesOf(w), /"id": "cart"/);
+    assert.equal(readVmWork(config, w.project, ["feat/cart"]).tasksUnread, true);
+  }
+});
+
+test("ROL-R4, FLW-D20: a correction listed once is not listed again after its record couldn't be read for a while", () => {
+  const w = world({ tasks: { cart: task("cart") }, delivered: { cart: record("cart", LIFE) } });
+  const path = join(w.state, "delivered", "cart.json");
+  const whole = readFileSync(path, "utf8");
+  assert.match(reportOf(w), /Corrections since the last report \(1\)/);
+  writeFileSync(path, "{");
+  reportOf(w);
+  writeFileSync(path, whole);
+  assert.doesNotMatch(reportOf(w), /Corrections since the last report/);
+});
+
+test("ROL-R4, REV-R8: a list cut at 20 entries names delivered/ too, once a record was read", () => {
+  const blocked = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`b${i}`, task(`b${i}`, { state: "blocked", question: "Which?", notFollowing: { base: "main" } })]));
+  const waiting = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`w${i}`, task(`w${i}`)]));
+  const cuts = (delivered) => [...reportOf(world({ tasks: { ...blocked, ...waiting }, delivered })).matchAll(/^- … \+\d+ more: see (.*)$/gm)].map(([, where]) => where);
+  assert.deepEqual(cuts({}), ["tasks/ and reviews/ in the hourly copy", "tasks/, reviews/, suggestions.md and status.json in the hourly copy", "tasks/ in the hourly copy"]);
+  assert.deepEqual(cuts({ w0: record("w0") }), ["tasks/, delivered/ and reviews/ in the hourly copy", "tasks/, delivered/, reviews/, suggestions.md and status.json in the hourly copy", "tasks/ and delivered/ in the hourly copy"]);
+});
+
 test("ROL-R4, REV-R8: past 500 task files, one whose record changed lately is among those read", () => {
   const ids = Array.from({ length: 501 }, (_, i) => `a${String(i).padStart(3, "0")}`);
   const tasks = Object.fromEntries(ids.map((id) => [id, task(id, { state: "waiting", tip: undefined })]));

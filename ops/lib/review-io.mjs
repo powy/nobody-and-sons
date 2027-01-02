@@ -7,7 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { readChecksRecord } from "./checks-record-io.ts";
-import { blockedQuestion, parseDeliveredRecord, viewSource } from "./delivered-record.ts";
+import { isRecordQuestion, parseDeliveredRecord, viewSource } from "./delivered-record.ts";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { backupUrlFor, correctionLines, keyBranch, listedCorrectionKeys, newRecordKeys, notFollowingLines, oneLine, parsePrepared, parsePreparedCorrections, parsePreparedResolutions, parsePreparedSuggestions, preparedText, progressItems, readiness, recordKeys, reportText } from "./review-report-plan.mjs";
 import { reportCounts } from "./prepare-review.ts";
@@ -183,18 +183,30 @@ const readCopyFile = (path) => {
 
 const notReadNote = (file, error) => `${file} ${error.startsWith("not read") ? error : `not read: ${error}`}`;
 
-/** ROL-R4: a task's delivered record: {record} (null: it has none), or {record: null, error} when it can't be read. */
-const readDelivered = (path, id) => {
+/**
+ * ROL-R4: a task file's text with its delivered record over it: {source, record} (record null: it has none), or
+ * {source, record: null, error} when the record can't be read: the source is then the task file's own.
+ */
+const withRecord = (source, path, id) => {
   const read = readCopyFile(path);
-  if (!read) return { record: null };
-  return { record: null, ...(read.error ? { error: read.error } : parseDeliveredRecord(read.text, id)) };
+  if (!read) return { source, record: null };
+  if (read.error) return { source, record: null, error: read.error };
+  const { record, error } = parseDeliveredRecord(read.text, id);
+  if (error) return { source, record: null, error };
+  try {
+    return { source: viewSource(source, record), record };
+  } catch (thrown) {
+    // Review: the VM can nest a small file deep enough for this; never a report that fails.
+    if (!(thrown instanceof RangeError)) throw thrown;
+    return { source, record: null, error: "not read: it or its task file is nested too deep" };
+  }
 };
 
 /**
  * REV-R2: the task state files of the copy (tasks/<id>.json, not the sessions' outcome files), at most RECORDS_MAX;
  * one whose id isn't its file's name is not read (its review document is never looked for).
  * ROL-R4: each with its delivered record over it; `records`: those records, by task id. One that can't be read is
- * noted, and its task file read alone.
+ * noted, and its task file read alone; `unreadRecords`: the ids of those tasks.
  * @param {string} state the director's folder in the copy
  * @param {(text: string) => any} [parse] a file's text to {id, ...} or {error} (nbs report times reads other fields)
  */
@@ -214,17 +226,21 @@ export const readTasks = (state, parse = parseTaskState) => {
   const notes = skipped.length ? [`${skipped.length} older task files not read (over ${RECORDS_MAX}): ${skipped.slice(0, 10).map((name) => `tasks/${name}`).join(", ")}${skipped.length > 10 ? ", …" : ""}`] : [];
   const tasks = [];
   const records = new Map();
+  const unreadRecords = new Set();
   for (const name of names.slice(0, RECORDS_MAX)) {
     const read = readCopyFile(join(tasksDir, name));
-    const { record, error } = readDelivered(join(deliveredDir, name), name.slice(0, -".json".length));
-    if (error) notes.push(notReadNote(`delivered/${name}`, error));
-    const task = !read ? null : read.error ? { error: read.error } : parse(viewSource(read.text, record));
+    const view = read?.text === undefined ? null : withRecord(read.text, join(deliveredDir, name), name.slice(0, -".json".length));
+    const task = !read ? null : read.error ? { error: read.error } : parse(view.source);
     const named = task && !task.error && `${task.id}.json` !== name ? { error: "not read: its id is not its file's name" } : task;
+    const isRead = named && !named.error;
+    if (view?.error) notes.push(`${notReadNote(`delivered/${name}`, view.error)}${isRead ? `; tasks/${name} read alone` : ""}`);
     if (named?.error) notes.push(notReadNote(`tasks/${name}`, named.error));
-    else if (named) tasks.push(named);
-    if (named && !named.error && record) records.set(named.id, record);
+    if (!isRead) continue;
+    tasks.push(named);
+    if (view.record) records.set(named.id, view.record);
+    if (view.error) unreadRecords.add(named.id);
   }
-  return { tasks, notes, records };
+  return { tasks, notes, records, unreadRecords };
 };
 
 /**
@@ -248,7 +264,7 @@ const mergedBranches = (staging, tasks) => new Set(mergedTasks(staging, tasks).m
  * follow their base.
  */
 const loopFacts = (paths, entries, listed, listedCorrections) => {
-  const { tasks, notes, records } = readTasks(paths.state);
+  const { tasks, notes, records, unreadRecords } = readTasks(paths.state);
   const fileOf = (id, inRecord) => `${inRecord ? "delivered" : "tasks"}/${id}.json`;
   const waiting = reviewOrder(
     waitingTasks(tasks, { merged: mergedBranches(paths.staging, tasks) }).map((task) => {
@@ -283,7 +299,7 @@ const loopFacts = (paths, entries, listed, listedCorrections) => {
     statusNotes.push("status.json not read: not JSON");
   }
   const settle = settleList({
-    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question, where: fileOf(task.id, records.has(task.id) && blockedQuestion(records.get(task.id)) === task.question) })),
+    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question, where: fileOf(task.id, isRecordQuestion(task.question, records.get(task.id))) })),
     decisions: waiting.flatMap((entry) => entry.decisions.map((decision) => ({ branch: entry.branch, decision, where: entry.document }))),
     suggestions: newSuggestions(suggestionLines(suggestionsRead?.text ?? ""), listed),
     status,
@@ -298,8 +314,9 @@ const loopFacts = (paths, entries, listed, listedCorrections) => {
     stillListed: (listed ?? []).filter((line) => current.has(line)),
     // FLW-D20: every correction is listed once (review FLW-F2: the keys kept never grow past what the task files hold).
     corrections: correctionLines(tasks, listedCorrections),
-    correctionsListed: listedCorrectionKeys(tasks, listedCorrections),
+    correctionsListed: listedCorrectionKeys(tasks, listedCorrections, unreadRecords),
     notFollowing: notFollowingLines(tasks),
+    recordsRead: records.size > 0,
     loopNotes: [...notes, ...unread, ...statusNotes],
   };
 };
@@ -491,7 +508,7 @@ export const pushReview = (config, project, { dryRun, bundle, factoryUid, gh, no
     if (backupFailed) return { ...entry, pushed: "verified ready; no draft PR: the backup push failed" };
     return { ...entry, pushed: draftFor(config, project, { entry, tip, gh, owner: declared.owner, backupRepo, say }) };
   });
-  const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines, notes: facts.notes, waiting: facts.waiting, settle: facts.settle });
+  const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines, notes: facts.notes, waiting: facts.waiting, settle: facts.settle, recordsRead: facts.recordsRead });
   const saved = saveReport(reportsDir, project, now, text, "-push", say);
   if (backupFailed) return { ok: false, error: printable(saved.error ? `${backupFailed}; ${saved.error}` : backupFailed), report: saved.report };
   return saved.error ? stop(saved.error) : { ok: true, report: saved.report };

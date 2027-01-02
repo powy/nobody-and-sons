@@ -1,7 +1,7 @@
 // FLW-S5: nbs correct, a review remark (or a blocked task's answer) written into the director's folder in the VM
 // (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R7, R13, FLW-D19, FLW-D20, contract "nbs correct and the
 // review report (S5)"). Pure: the text's checks, the file's name, the script run in the VM, what is said.
-import { parseDeliveredRecord, taskView } from "./delivered-record.ts";
+import { fieldsOf, parseDeliveredRecord, taskView } from "./delivered-record.ts";
 import { directorFolder } from "./director-goals.mjs";
 import { printable } from "./pr-plan.mjs";
 
@@ -80,30 +80,21 @@ export const writeCorrectionScript = (project, { id, name, bytes }, folder = dir
 // Text from the VM as one printable line: line breaks and controls written as escapes, never acted on.
 const vmLine = (text) => printable(JSON.stringify(String(text)).slice(1, -1));
 
-const parsed = (text) => {
-  try {
-    const value = JSON.parse(text);
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
-  } catch {
-    return null;
-  }
-};
-
 // A login shell may print a line or two before the script (a dotfile, a distribution's hint): the state file, as the
 // loop writes it (JSON on several lines, the first "{"), is then read from its first line.
-const taskOf = (taskText) => {
-  const whole = parsed(taskText);
+const taskFileOf = (taskText) => {
+  const whole = fieldsOf(taskText);
   if (whole !== null) return whole;
   const lines = taskText.split("\n");
   const first = lines.findIndex((line) => line.startsWith("{"));
-  return first > 0 ? parsed(lines.slice(first).join("\n")) : null;
+  return first > 0 ? fieldsOf(lines.slice(first).join("\n")) : null;
 };
 
 // ROL-R4: the task with its delivered record over it, from what the script printed; null when either can't be read: a
 // merged task would look unmerged.
-const stateOf = (printed, id) => {
+const taskViewOf = (printed, id) => {
   const [taskText, recordText] = printed.split(`\n${RECORD_MARK}\n`);
-  const task = taskOf(taskText);
+  const task = taskFileOf(taskText);
   if (task === null || recordText === undefined) return task;
   const { record } = parseDeliveredRecord(recordText, id);
   return record === undefined ? null : taskView(task, record);
@@ -115,7 +106,7 @@ const stateOf = (printed, id) => {
  */
 export const correctionWritten = (name, id, printed) => {
   const written = `correction written: corrections/${name} for ${id}`;
-  const task = stateOf(printed, id);
+  const task = taskViewOf(printed, id);
   if (task === null || typeof task.state !== "string") return `${written} (state unknown): the director reads it at its next step`;
   // FLW-R12, Q6: a merged task's correction runs on a new task, from main (skills/director/lib/corrections.mjs).
   if (typeof task.merged === "string") return `${written}: ${id} is merged: the correction is new work on a new branch`;

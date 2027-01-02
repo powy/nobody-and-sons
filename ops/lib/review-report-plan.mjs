@@ -126,12 +126,13 @@ export const correctionLines = (tasks, listed) => unlisted(tasks, listed).map(co
 
 /**
  * FLW-D20, review FLW-F2: the keys prepared.json keeps: those listed before whose record is still there (or whose task
- * file wasn't read this time: its corrections are never listed twice), and those this report shows (the first LIST_MAX
+ * file, or whose delivered record (`unreadRecords`: task ids, ROL-R4), wasn't read this time: its corrections are never
+ * listed twice), and those this report shows (the first LIST_MAX
  * of its section, as capped cuts it): one cut off is listed by the next report. Bounded by what the task files hold.
  */
-export const listedCorrectionKeys = (tasks, listed) => {
+export const listedCorrectionKeys = (tasks, listed, unreadRecords = new Set()) => {
   const current = new Set(correctionKeys(tasks));
-  const read = new Set(tasks.map((task) => task.id));
+  const read = new Set(tasks.map((task) => task.id).filter((id) => !unreadRecords.has(id)));
   const kept = (listed ?? []).filter((key) => current.has(key) || !read.has(key.split(" ")[0]));
   const shown = unlisted(tasks, listed).slice(0, LIST_MAX).map(({ key }) => key);
   return [...kept, ...shown];
@@ -237,7 +238,7 @@ const waitingLine = (entry, index) => {
   return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)}${problem} (${time}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
 };
 
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], resolutions = /** @type {string[]} */ ([]), notFollowing = [], notRefreshed = null, diskWarnings = [] }) => {
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], resolutions = /** @type {string[]} */ ([]), notFollowing = [], notRefreshed = null, diskWarnings = [], recordsRead = false }) => {
   const stale = staleCopyLine({ copyAt, now, notRefreshed });
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
@@ -259,10 +260,10 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     "",
     // REV-R4, R7: the loop director's branches, in the order to review them, and what waits for the user.
     `## Waiting for review (${waiting.length})`,
-    ...capped(waiting.map((entry, index) => ({ entry, index })), ({ entry, index }) => waitingLine(entry, index), "tasks/ and reviews/ in the hourly copy"),
+    ...capped(waiting.map((entry, index) => ({ entry, index })), ({ entry, index }) => waitingLine(entry, index), `${recordsRead ? "tasks/, delivered/" : "tasks/"} and reviews/ in the hourly copy`),
     "",
     `## To settle (${settle.length})`,
-    ...capped(settle, (entry) => `- ${entry.text} (answer in ${entry.answerIn})`, "tasks/, reviews/, suggestions.md and status.json in the hourly copy"),
+    ...capped(settle, (entry) => `- ${entry.text} (answer in ${entry.answerIn})`, `tasks/, ${recordsRead ? "delivered/, " : ""}reviews/, suggestions.md and status.json in the hourly copy`),
     "",
     // FLW-R12, D20: the corrections no report listed, cut as the other lists (those cut off: the next report, as
     // listedCorrectionKeys remembers only those shown); FLW-R6: the branches that can't follow their base, at every
@@ -270,7 +271,7 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     ...(corrections.length ? [`## Corrections since the last report (${corrections.length})`, ...capped(corrections, (line) => line, "the next report"), ""] : []),
     // FLW-D24: the resolutions the timer sent to GitHub without the user, to read after the fact (resolutionLines).
     ...(resolutions.length ? [`## Resolutions sent since the last report (${resolutions.length})`, ...capped(resolutions, (line) => line, "the next report"), ""] : []),
-    ...(notFollowing.length ? [`## Not following their base (${notFollowing.length})`, ...capped(notFollowing, (line) => line, "tasks/ in the hourly copy"), ""] : []),
+    ...(notFollowing.length ? [`## Not following their base (${notFollowing.length})`, ...capped(notFollowing, (line) => line, `tasks/${recordsRead ? " and delivered/" : ""} in the hourly copy`), ""] : []),
     "## Pushes",
     ...(pushes ?? [
       `- prepared: the backup (every branch, never forced) and a draft PR on ${project}-nbs-backup for each ready branch whose tip still matches its record`,
