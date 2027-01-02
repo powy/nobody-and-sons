@@ -5,7 +5,7 @@ import { chmodSync, chownSync, existsSync, renameSync, rmSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { runLimited } from "./limited-run.ts";
 import { userEnv } from "./pr-io.mjs";
-import { isProjectRemote, printable } from "./pr-plan.mjs";
+import { isProjectRemote, printable, withoutCredentials } from "./pr-plan.mjs";
 import { MAIN_FETCH, SYNC_LOCK, mailboxMainSha, mainBundleWords, movedWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal, unattendedGitEnv } from "./pr-sync-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 import { readPlainFile } from "./host.mjs";
@@ -44,7 +44,7 @@ export const syncChecks = (config, project, checkout) => {
   // PRM-D13, ADR-0015: main comes from GitHub's main: origin must be the host file's repo.
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
   if (declared.owner && declared.repo && !isProjectRemote(originUrl.stdout, declared.owner, declared.repo)) {
-    return `${checkout}'s origin is ${originUrl.stdout.trim()}, not github.com/${declared.owner}/${declared.repo} (the host file's): nothing was fetched`;
+    return `${checkout}'s origin is ${withoutCredentials(originUrl.stdout.trim())}, not github.com/${declared.owner}/${declared.repo} (the host file's): nothing was fetched`;
   }
   return null;
 };

@@ -8,7 +8,9 @@ import { userStatePaths } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
 import { runBatch } from "./pr-batch-io.mjs";
 import { printable } from "./pr-plan.mjs";
+import { reasonOf } from "./pr-problems-plan.ts";
 import { runReady } from "./pr-ready-io.ts";
+import { sendFolders } from "./pr-send-folders.ts";
 import { outdatedPlanFiles, planDigest, planFileName, sendPlan, unfinishedPlanName } from "./pr-send-plan.ts";
 import type { CheckedSend, SendPlan } from "./pr-send-plan.ts";
 import { userStateRefusal } from "./user-state.mjs";
@@ -27,8 +29,6 @@ export type PrepareOptions = {
   /** the time each network command gets */
   timeoutMs?: number;
 };
-
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** SND-R6: the plan whole or not at all: written aside, private, then renamed. Returns its path. */
 const writePlan = (folder: string, plan: SendPlan, digest: string): string => {
@@ -68,7 +68,7 @@ export const runPrepare = (config: object, project: string, branches: string[] |
   const say = (line: string): void => sayRaw(printable(line));
   const refusal = userStateRefusal(config);
   if (refusal) return { ok: false, error: `${refusal} (nothing was pushed)` };
-  const folder = join(userStatePaths(config, process.env, homedir()).sent, project, "plans");
+  const { plans: folder } = sendFolders(userStatePaths(config, process.env, homedir()).sent, project);
   if (!dryRun) removeOutdatedPlans(folder, say);
   const prepare = ({ entries, lines, read }: CheckedSend): { ok: boolean; error?: string } => {
     const { main } = read;

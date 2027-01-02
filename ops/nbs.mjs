@@ -47,6 +47,7 @@ import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
 import { COMMAND_LIMIT_MS, runLimited } from "./lib/limited-run.ts";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
+import { runApprove } from "./lib/pr-approve-io.ts";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { runCheck } from "./lib/pr-check-io.ts";
 import { runPrepare } from "./lib/pr-prepare-io.ts";
@@ -410,6 +411,7 @@ const main = async () => {
     }
     if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
     if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
+    if (commandLine.approve) return approveSendWork(loaded.config, found.project.name, commandLine.approve, dryRun);
     const work = commandLine.prepare ? prepareSendWork : prWork;
     return work(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
@@ -821,8 +823,9 @@ const prWork = (config, project, branches, dryRun) => {
   return result.ok ? 0 : 1;
 };
 
-// SND-R6: nbs pr --prepare: no question, no terminal, no wait for anybody (sudo -n, a time limit). branches as in prWork.
-const prepareSendWork = (config, project, branches, dryRun) => {
+// The forms of nbs pr that sync main but ask no question and need no terminal: no wait for anybody (sudo -n, a time
+// limit). words: what follows the project on the command line; what: what a real run does; run(options) does the work.
+const unwatchedSendWork = (config, project, dryRun, { words, what }, run) => {
   const accounts = readAccounts();
   const factoryUid = accounts.uid(FACTORY);
   const factoryGid = accounts.gid(FACTORY);
@@ -830,13 +833,21 @@ const prepareSendWork = (config, project, branches, dryRun) => {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${[project, ...(branches ?? ["--ready"]), "--prepare"].join(" ")} (${dryRun ? "dry run: nothing is pushed, synced, asked nor written; factory's bundle and your staging repo are refreshed to make the checks" : "nothing is pushed nor asked; main is synced first"})`);
+  say(`nbs pr ${[project, ...words].join(" ")} (${dryRun ? "dry run: nothing is pushed, synced, asked nor written; factory's bundle and your staging repo are refreshed to make the checks" : what})`);
   const unwatched = { unattended: true, timeoutMs: COMMAND_LIMIT_MS };
   const sync = (options) => syncMain(config, project, options.dryRun, factoryGid, unwatched);
-  const result = runPrepare(config, project, branches, { dryRun, bundle: bundleAsFactory(project, unwatched), factoryUid, gh: "gh", sync, say });
+  const result = run({ dryRun, bundle: bundleAsFactory(project, unwatched), factoryUid, gh: "gh", sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
+
+// SND-R6: nbs pr --prepare. branches as in prWork.
+const prepareSendWork = (config, project, branches, dryRun) =>
+  unwatchedSendWork(config, project, dryRun, { words: [...(branches ?? ["--ready"]), "--prepare"], what: "nothing is pushed nor asked; main is synced first" }, (options) => runPrepare(config, project, branches, options));
+
+// SND-R7: nbs pr --approve.
+const approveSendWork = (config, project, digest, dryRun) =>
+  unwatchedSendWork(config, project, dryRun, { words: ["--approve", digest], what: "main is synced first; the plan is sent only if nothing moved since" }, (options) => runApprove(config, project, digest, options));
 
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
 // ADR-0025), its output shown printable.

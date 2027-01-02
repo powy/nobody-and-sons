@@ -11,6 +11,8 @@ import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from 
 import { unprovenLines } from "./pr-checks-plan.ts";
 import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
+import { logSend } from "./pr-sent-io.ts";
+import { sendResult } from "./pr-sent-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
@@ -188,7 +190,7 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
       problems.push(problem(name, `${name}'s open PR #${openPr.number} goes against ${shownValue(openPr.baseRefName)}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`));
     }
     // PRM-D20: the description shown is the one sent.
-    if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
+    if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   return { entries, problems, pullRequests, lastPullRequests };
 };
@@ -330,17 +332,40 @@ export const syncFirst = (config, project, { dryRun, sync, say, promptless, time
   return null;
 };
 
+/**
+ * The approved branches sent in order, until one fails: {reached: [{branch, tip, base, pullRequest}] (those whose commit
+ * is on GitHub), sent: the names of those sent whole, failure: {name, error}, or null}.
+ */
+const sendUntilFailure = (config, project, entries, { gh, say, gitEnv, timeoutMs }) => {
+  const reached = [];
+  const sent = [];
+  for (const { name, base, title, body, commit, openPr } of entries) {
+    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the approval.
+    const { ok, error, pushed, pullRequest } = sendBranch(config, project, name, { base, gh, title, body, commit, openPr, say, gitEnv, timeoutMs });
+    if (pushed) reached.push({ branch: name, tip: commit, base, pullRequest });
+    if (!ok) return { reached, sent, failure: { name, error } };
+    sent.push(name);
+  }
+  return { reached, sent, failure: null };
+};
+
+/**
+ * PRM-D15, SND-R7, SND-R11: the approved branches sent in order, until one fails, then the send's line in the log.
+ * Options: approved ("terminal", or the plan's digest), gh, say, and gitEnv and timeoutMs as sendBranch takes them.
+ * Returns {reached, sent, failure}, as sendUntilFailure. A line that can't be written is said, and undoes nothing.
+ */
+export const sendEntries = (config, project, entries, { approved, gh, say, gitEnv, timeoutMs }) => {
+  const done = sendUntilFailure(config, project, entries, { gh, say, gitEnv, timeoutMs });
+  const unwritten = logSend(config, project, { approved, branches: done.reached, result: sendResult(done.failure === null, done.reached) });
+  if (unwritten) say(unwritten);
+  return done;
+};
+
 /** PRM-D15: the lines shown, the one question asked, then each branch of entries sent, in order. Returns {ok, error?}. */
 export const sendApproved = (config, project, entries, lines, { gh, confirm, say }) => {
   if (!confirm(lines.map(printable))) return stop("not approved: nothing was pushed");
-  const sent = [];
-  for (const { name, base, title, content, commit } of entries) {
-    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
-    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
-    if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
-    sent.push(name);
-  }
-  return { ok: true };
+  const { sent, failure } = sendEntries(config, project, entries, { approved: "terminal", gh, say });
+  return failure ? stop(`${failure.name}: ${failure.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`) : { ok: true };
 };
 
 /**

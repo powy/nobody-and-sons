@@ -4,7 +4,7 @@
 // (tests can't use sudo), factory's uid by the current user's.
 // Also nbs pr --check, the same checks without a send (SND-R2, SND-R12), and nbs pr --ready, the ready branches (SND-R5).
 // Also nbs pr --prepare, the plan of a send written and nothing sent (SND-R6).
-// Also nbs.mjs itself with --check --json and with --prepare, in a copy of the repo (SND-R4, SND-R6).
+// Also nbs.mjs itself with --check --json, --prepare and --approve, in a copy of the repo (SND-R4, SND-R6, SND-R7).
 // Prerequisites: git and setsid (util-linux) on the PATH; reads config/hosts/nbs-nobody-and-sons.json (the host copy's file).
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
@@ -1736,12 +1736,12 @@ const nbsOn = (p) => {
   for (const part of ["ops", "config", "package.json"]) cpSync(join(repo, part), join(copy, part), { recursive: true });
   const { projects, ...host } = JSON.parse(readFileSync(join(copy, "config/hosts/nbs-nobody-and-sons.json"), "utf8"));
   writeFileSync(join(copy, "config/hosts/box.json"), JSON.stringify({ ...host, layout: "split", paths: { root: config.root }, projects: { [p.project]: { github: "me/shop" } } }));
-  // The host file's repo; ls-remote and the fetch of main reach p.origin instead.
+  // The host file's repo; ls-remote, the fetch of main and the push reach p.origin instead.
   git(p.checkout, "config", "remote.origin.url", "https://github.com/me/shop.git");
   const bin = join(p.tools, "nbs-bin");
   mkdirSync(bin);
   const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  executable(join(bin, "git"), [`case " $* " in *" ls-remote "* | *" fetch --no-tags origin "*) exec '${realGit}' -c 'url.${p.origin}.insteadOf=https://github.com/me/shop.git' "$@" ;; esac`, `exec '${realGit}' "$@"`]);
+  executable(join(bin, "git"), [`case " $* " in *" ls-remote "* | *" fetch --no-tags origin "* | *" push origin "*) exec '${realGit}' -c 'url.${p.origin}.insteadOf=https://github.com/me/shop.git' "$@" ;; esac`, `exec '${realGit}' "$@"`]);
   executable(join(bin, "gh"), [`exec '${p.options.gh}' "$@"`]);
   const wrapper = join(p.tools, "wrapper.mjs");
   writeFileSync(
@@ -2020,4 +2020,36 @@ test("SND-R6: nbs pr --prepare itself, without a terminal: main brought in, both
   assert.equal(broken.status, 1);
   assert.match(broken.stderr, /^Cannot continue: 1 problem in 1 branch: nothing was pushed\n/);
   assert.equal(planFiles(p).length, 1);
+});
+
+test("SND-R7: nbs pr --approve itself, without a terminal: no password prompt, the plan sent; a refusal exits 1, a wrong digest 2", () => {
+  const p = fresh();
+  const nbs = nbsOn(p);
+  plansOf(p);
+  // GitHub's main moved since the plan: the run brings it in, without a password prompt, then refuses.
+  const stale = /\ndigest: ([0-9a-f]{64})\n$/.exec(nbs("pr", p.project, "feat/cart", "--prepare").stdout)[1];
+  git(p.seed, "checkout", "-q", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "chore: on GitHub only");
+  git(p.seed, "push", "-q", p.origin, "main");
+  const moved = nbs("pr", p.project, "--approve", stale);
+  assert.equal(moved.status, 1);
+  assert.match(moved.stderr, /main moved since the plan/);
+  assert.ok(readFileSync(join(p.tools, "sudo-calls"), "utf8").split("\n").includes(`-n -u factory /opt/nbs/bin/nbs-take-main ${p.project}`));
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  const prepare = nbs("pr", p.project, "feat/cart", "--prepare");
+  assert.equal(prepare.status, 0, prepare.stderr);
+  const digest = /\ndigest: ([0-9a-f]{64})\n$/.exec(prepare.stdout)[1];
+  const dry = nbs("pr", p.project, "--approve", digest, "--dry-run");
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  const done = nbs("pr", p.project, "--approve", digest);
+  assert.equal(done.status, 0, done.stderr);
+  assert.ok(done.stdout.startsWith(`nbs pr ${p.project} --approve ${digest} (`), done.stdout);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), tipOf(p, "feat/cart"));
+  assert.equal(creates(p).length, 1);
+  assert.ok(readFileSync(join(p.tools, "sudo-calls"), "utf8").trim().split("\n").every((words) => words.startsWith("-n -u factory ")));
+  const again = nbs("pr", p.project, "--approve", digest);
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /^Cannot continue: this plan was used on /);
+  assert.equal(nbs("pr", p.project, "--approve", "../x").status, 2);
 });

@@ -252,6 +252,9 @@ export const bundleRefsRefusal = (refs) => {
 /** Review: gh pr list --head matches any fork's branch of that name: only the project's own (when its owner is known). */
 export const ownOpenPrs = (listed, owner) => (owner ? listed.filter((pr) => pr.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase()) : listed);
 
+/** SND-R7: a remote's address as it may be said: the user part, which can hold a token, replaced by "…". */
+export const withoutCredentials = (url) => url.replace(/:\/\/[^/]*@/g, "://…@");
+
 /** Review: whether origin's URL is the project's GitHub repo (https, ssh or scp-like, .git or not; case ignored). */
 export const isProjectRemote = (url, owner, repo) => {
   const match = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url.trim());

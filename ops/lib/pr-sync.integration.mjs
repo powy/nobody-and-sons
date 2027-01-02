@@ -143,6 +143,11 @@ test("PRM-D13, ADR-0015: origin not the host file's GitHub repo stops before any
   assert.match(result.error, /someone\/shop/);
   assert.equal(asked, 0);
   assert.equal(maybeRef(join(p.checkout, ".git"), "refs/remotes/origin/main"), before);
+  git(p.checkout, "config", "remote.origin.url", "https://someone:s3cret@github.com/me/shop.git");
+  const held = runSync(withRepo, p.project, { ...p.options, take: () => assert.fail("factory is not asked") });
+  assert.equal(held.ok, false);
+  assert.ok(held.error.includes("origin is https://…@github.com/me/shop.git, not github.com/me/shop"), held.error);
+  assert.doesNotMatch(held.error, /s3cret/);
 });
 
 test("PRM-R3: a failed fetch never leads to a take, so an older main.bundle left in the drop is never taken", () => {

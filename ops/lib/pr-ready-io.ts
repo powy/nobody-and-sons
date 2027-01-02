@@ -29,7 +29,7 @@ export type ReadyOptions = {
 };
 
 /** A branch that can go, as the approval shows it and sendBranch sends it (pr-batch-io.mjs, readEntries). */
-type Entry = PlanEntry & { basePr?: number; content: object; openPr?: number };
+type Entry = PlanEntry & { basePr?: number; openPr?: number };
 type ReadFacts = Omit<BatchFacts, "entries"> & { entries: Entry[]; main: string | null; error?: undefined };
 
 const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });

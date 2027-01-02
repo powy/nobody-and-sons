@@ -23,7 +23,8 @@ export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number |
 /** SND-Q4: the age in seconds past which the state copy is stale: the hourly pass's period. */
 const STALE_AFTER_SECONDS = 3600;
 
-const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+/** The form of a time nbs pr reads back: ISO 8601, UTC. */
+export const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** The whole seconds from `at` to `now`, negative when `at` is later; null when `at` is no ISO 8601 UTC time. */
 export const secondsSince = (at: string | null, now: string): number | null => {
@@ -68,6 +69,9 @@ const PROVEN: Record<RecordState, string> = {
   "light-only": "light check only",
   failed: "failed",
 };
+
+/** SND-R7: each state in words, where its record's age doesn't count. */
+export const CHECKS_WORDS: Record<ChecksState, string> = { ...PROVEN, none: "no record" };
 
 /** SND-R3: a branch's checks in words, with the record's age. */
 export const checksText = (checks: BranchChecks): string => (checks.state === "none" ? checks.missing : `${PROVEN[checks.state]} (${recordAge(checks.age)})`);
