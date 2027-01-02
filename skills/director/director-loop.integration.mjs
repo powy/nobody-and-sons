@@ -7571,6 +7571,28 @@ test("CHK-R7, CHK-D13: documents that an impact session turns into code get the 
   assert.deepEqual(verdictOf(home, "b"), ["full", "pass", undefined]);
 });
 
+test("FLW-R4, CHK-D13: a tip of documents that no check is known to have run on (a refresh whose end was lost) gets its stack's full check; a record already there stays", () => {
+  const home = makeHome("documents-lost", { roadmap: "- a: First\n", settings: ALL_DOCUMENTS });
+  step(home);
+  const before = settle(home, "a");
+  const taskPath = join(folder(home), "tasks", "a.json");
+  const recordPath = join(folder(home), "checks", "feat", "a.json");
+  const recordBefore = readFileSync(recordPath, "utf8");
+  moveMain(home, "news.js", "main moved\n");
+  step(home);
+  const tip = mailboxTip(home, "feat/a");
+  clearChecks(home);
+  writeFileSync(taskPath, JSON.stringify(before));
+  step(home);
+  assert.deepEqual([taskState(home, "a").tip, checksRan(home)], [tip, []], "recorded by the refresh itself");
+  assert.deepEqual(verdictOf(home, "a"), ["documents", "pass", NOT_NEEDED]);
+  writeFileSync(taskPath, JSON.stringify(before));
+  writeFileSync(recordPath, recordBefore);
+  step(home);
+  assert.deepEqual(checksRan(home), [`full ${tip}`]);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+});
+
 test("CHK-D13: documents above code: no run of their own; after main moves, the code's full check alone, which an item on the documents waits for", () => {
   const home = makeHome("documents-above", { roadmap: `${STACK_OF_TWO}- c: Third\n  - after: b\n`, settings: ONLY_B });
   buildAll(home, ["a", "b"]);

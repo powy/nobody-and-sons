@@ -40,6 +40,17 @@ test("CHK-R5: exit 75 blocks at once, the tail in the question", () => {
   assert.match(verdict.question, /\/s\/a\.check\.log/);
 });
 
+test("CHK-R5, CHK-D13: the light check that stands for the full one is called by its name, in the reason, the question and the retry's prompt", () => {
+  const light = { name: "light check", command: "npm run lint", log: "/s/a.check.log", tail: "boom" };
+  const failed = fullCheckVerdict({ ...light, result: { status: 1 } });
+  assert.match(failed.reason, /^the light check failed \(exit 1\): npm run lint/);
+  const environment = fullCheckVerdict({ ...light, result: { status: 75 } });
+  assert.match(environment.question, /The light check `npm run lint` exited with 75/);
+  const prompt = lastCheckText({ attempts: [{ result: "failed", check: failed.check }] });
+  assert.match(prompt, /The last light check failed/);
+  for (const text of [failed.reason, environment.reason, environment.question, prompt]) assert.doesNotMatch(text, /full check/);
+});
+
 test("CHK-R3: a done task with no full command is blocked, never pushed", () => {
   assert.equal(unsetVerdict().result, "blocked");
   assert.match(unsetVerdict().question, /fullCheckCommand/);

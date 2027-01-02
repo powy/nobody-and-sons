@@ -44,7 +44,7 @@ const atTip = ({ base, baseTip }) => `(${base} at ${baseTip.slice(0, SHORT)})`;
 const recheckedText = (moved) => `${RECHECKED} ${atTip(moved)}`;
 
 /** ROL-R7: the checks record's note of a re-check that passed; `note`: the check's own, when it has one (a flaky pass, CHK-D7). */
-export const recheckedNote = (moved, note) => (note === undefined ? `full check: passed, ${recheckedText(moved)}` : `full check: ${recheckedText(moved)}: ${note.replace(/^full check: /, "")}`);
+export const recheckedNote = (moved, note) => (note === undefined ? `full check: passed, ${recheckedText(moved)}` : `full check: ${recheckedText(moved)}: ${note.replace(/^(full|light) check: /, "")}`);
 
 /**
  * ROL-R7: the task once its re-check with `baseTip` ended, from `startedAt` to `now`: recorded as an attempt without a session of

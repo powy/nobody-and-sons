@@ -33,7 +33,7 @@ import { parseStatus } from "./lib/status.mjs";
 import { belowFailsNote, checksHold, failedTwiceNote, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, reviewCopyLine, runsAgain, throughNote, UNCHECKED, UNCHECKED_NOTE, unsetVerdict } from "./lib/full-check.mjs";
 import { generalReviewLine, generalReviewText, generalReviewVerdict } from "./lib/general-review.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
-import { documentsNote, suiteNotNeeded } from "./lib/documents.mjs";
+import { documentsNote } from "./lib/documents.mjs";
 import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
@@ -50,7 +50,7 @@ import { isBlockedByCheck, nextRecheck, recheckEnded, recheckedNote } from "./li
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
-import { FULL_CHECK_FIRST, nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
+import { FULL_CHECK_FIRST, nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites, suiteNotNeeded } from "./lib/suite.mjs";
 import { askedEntries, askedNext, askedSuites, parseSuiteRequest, requestTarget, SUITE_REQUEST, withAsked } from "./lib/suite-request.mjs";
 import { isCorrectionOf, isSuiteCorrection, nextOnFault, suiteCorrectionName, suiteCorrectionsMade, suiteCorrectionText } from "./lib/suite-correction.mjs";
 import { isSuiteRunAlive, readSuiteRunEnd, startSuiteRun, stopSuiteRun, SUITE_ANSWER } from "./lib/suite-run.mjs";
@@ -483,19 +483,19 @@ const waitAlone = (paths, task) => {
  * the attempt's end (failed with its tail for the retry, or blocked on exit 75). CHK-D7: a failed run is followed by one
  * more in the same copy, never a third; `recordExtras` ({ note, log }) then says so for the records. Never throws: a copy or a log
  * that can't be made or written (disk full) fails the attempt. `watch` (CHK-D8, runInCopy's): a check its branch's merge
- * ended gives { merged: true } instead.
+ * ended gives { merged: true } instead. `name`: what the command is called, when it is the light check (CHK-D13).
  */
-const runFullCheck = (paths, task, settings, checkout, tip, watch) => {
+const runFullCheck = (paths, task, settings, checkout, tip, { watch, name = "full check" } = {}) => {
   const command = settings.fullCheckCommand;
   if (command === null) return { failure: unsetVerdict() };
   // CHK-R4: the check runs in a fresh worktree of the tip, removed after, pass or fail.
   const copy = cleanCopy(checkout, tip, task.id);
-  if (copy.problem !== undefined) return { failure: { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` } };
+  if (copy.problem !== undefined) return { failure: { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the ${name} could not be made: ${copy.problem}` } };
   try {
     const first = runInCopy(paths, settings, { copyPath: copy.path, tip, log: checkLogPath(paths, task), watch });
     const cutFirst = cutShort(first.result);
     if (cutFirst !== null) return cutFirst;
-    const firstFailure = fullCheckVerdict({ ...first, command });
+    const firstFailure = fullCheckVerdict({ ...first, command, name });
     if (settings.fullCheckRuns === 1 || !runsAgain(first.result)) return { failure: firstFailure };
     // CHK-R4: what is pushed is the tip: a second run never passes on what the first changed.
     const problem = restoreCopy(copy.path, tip);
@@ -505,12 +505,12 @@ const runFullCheck = (paths, task, settings, checkout, tip, watch) => {
     const second = runInCopy(paths, settings, { copyPath: copy.path, tip, log: checkLogPath(paths, task, 2), watch });
     const cutSecond = cutShort(second.result);
     if (cutSecond !== null) return cutSecond;
-    const failure = fullCheckVerdict({ ...second, command, firstLog: first.log });
-    const note = failure === null ? flakyNote(first.log) : failedTwiceNote(first.log, second.log);
+    const failure = fullCheckVerdict({ ...second, command, name, firstLog: first.log });
+    const note = failure === null ? flakyNote(first.log, name) : failedTwiceNote(first.log, second.log, name);
     console.log(`${task.id}: ${note}`);
     return { failure, recordExtras: { note, log: second.log } };
   } catch (error) {
-    return { failure: { result: "failed", reason: `the full check could not be run: ${error.message}` } };
+    return { failure: { result: "failed", reason: `the ${name} could not be run: ${error.message}` } };
   } finally {
     dropCleanCopy(checkout, copy.path);
   }
@@ -596,14 +596,14 @@ const checkCommit = (paths, task, settings, checkout, tip, { base = task.base ??
   const needed = checkNeeded(checkout, settings, { base, commit: tip });
   if (needed.level === "documents") console.log(`${task.id}: documents only at ${tip.slice(0, 12)}: the light check, no full one`);
   const reused = reuse ? reusedPassNote(paths, task, needed.settings, tip) : undefined;
-  const run = reused === undefined ? runFullCheck(paths, task, needed.settings, checkout, tip) : { failure: null, recordExtras: { note: reused } };
+  const run = reused === undefined ? runFullCheck(paths, task, needed.settings, checkout, tip, { name: needed.name }) : { failure: null, recordExtras: { note: reused } };
   return { level: needed.level, ...run };
 };
 
 /** CHK-R7, CHK-D13: the full check an upkeep's or impact session is told of: none for documents, which the loop gives the light one. */
 const toldFullCheck = (checkout, settings, about) => (checkNeeded(checkout, settings, about).level === "documents" ? null : settings.fullCheckCommand);
 
-/** CHK-R6, CHK-D13: what the light check run on a commit already is, for its records: all that documents need, or a full check still to come. */
+/** CHK-R6, CHK-D13: the level and note to record for a commit that just passed the light check: nothing more is needed for documents only, a full check is still to come for the rest. */
 const afterLightCheck = (checkout, settings, about) => {
   const { level } = checkNeeded(checkout, settings, about);
   return level === "documents" ? { level } : { level: "light", recordExtras: { note: UNCHECKED_NOTE } };
@@ -1790,8 +1790,8 @@ const recordFullCheck = (paths, task, tip, fields) => {
  * CHK-D8: what each stack's verdicts already say of its other branches (coveredBy), written on them, each at its own tip:
  * the pass of a branch above, or a failure below. No check runs. Left to the caller to commit; whether anything was written.
  */
-const recordCovered = (paths, settings, { tasks, tips, stacks, recordOf, verdictOf, isDocuments }) => {
-  const plans = stacks.filter((stack) => !stackWaits(stack, tasks)).map((stack) => stackPlan(stack, verdictOf, isDocuments));
+const recordCovered = (paths, settings, { tasks, tips, stacks, recordOf, verdictOf, isDocumentsOnly }) => {
+  const plans = stacks.filter((stack) => !stackWaits(stack, tasks)).map((stack) => stackPlan(stack, verdictOf, isDocumentsOnly));
   let wrote = false;
   for (const { id, by, result } of coveredBy(plans)) {
     const { log, note: noteAbove } = recordOf(by);
@@ -1804,8 +1804,8 @@ const recordCovered = (paths, settings, { tasks, tips, stacks, recordOf, verdict
 };
 
 /** CHK-D8: the status file's `fullChecks`: the refreshed branches whose tip has no full check yet, or failed it; absent when there is none. */
-const recordFullChecks = (paths, { tasks, tips, stacks, verdictOf, isDocuments }) => {
-  const lacking = codeBranches([...new Set(stacks.flat())], isDocuments)
+const recordFullChecks = (paths, { tasks, tips, stacks, verdictOf, isDocumentsOnly }) => {
+  const lacking = codeBranches([...new Set(stacks.flat())], isDocumentsOnly)
     .filter((id) => verdictOf(id) !== "pass")
     .map((id) => ({ branch: tasks[id].branch, tip: tips.get(tasks[id].branch), check: verdictOf(id) === "fail" ? "failed" : UNCHECKED }));
   recordStatusField(paths, "fullChecks", lacking.length ? lacking : undefined);
@@ -1842,8 +1842,8 @@ const recordStackCheck = (paths, settings, { task, stack, tips, merged }, { fail
   recordCovered(paths, settings, judged);
   recordFullChecks(paths, readStacks(paths, tips, merged));
   commitFolder(paths.folder, `director: ${task.id} full check ${result} at ${tip.slice(0, 12)}`.slice(0, 200));
-  const { fault } = stackPlan(stack, judged.verdictOf, judged.isDocuments);
-  if (fault !== undefined && codeBranches(stack, judged.isDocuments).length > 1) console.log(`${fault}: ${judged.tasks[fault].branch} is the lowest branch of its stack that fails the full check`);
+  const { fault } = stackPlan(stack, judged.verdictOf, judged.isDocumentsOnly);
+  if (fault !== undefined && codeBranches(stack, judged.isDocumentsOnly).length > 1) console.log(`${fault}: ${judged.tasks[fault].branch} is the lowest branch of its stack that fails the full check`);
   return true;
 };
 
@@ -1884,7 +1884,7 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
   const pendingBefore = new Set(pendingCorrections(paths));
   console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)}${stack.length === 1 ? "" : `, for its stack (${listed(stack.map((id) => read.tasks[id].branch))})`}`);
   const checked = stack.slice(0, stack.indexOf(task.id) + 1).map((id) => read.tasks[id]);
-  const run = runFullCheck(paths, task, settings, checkout, tip, { checkout, tips: checked.flatMap(tipsOf) });
+  const run = runFullCheck(paths, task, settings, checkout, tip, { watch: { checkout, tips: checked.flatMap(tipsOf) } });
   if (run.merged) {
     const gone = checked.filter(isInMain(checkout));
     console.log(`${task.id}: its full check is ended: ${listed(gone.map((one) => one.branch))} was merged meanwhile`);
@@ -2021,9 +2021,9 @@ const makeSuitesFolder = (paths, { suiteCommand }) => {
 };
 
 /** CHK-D13: the record of the big tests of each branch that changes only documents, for its tip, where it isn't there yet. Whether any was written. */
-const recordSuiteNotNeeded = (paths, { suiteCommand }, { tasks, tips, records, suiteVerdictOf, isDocuments }) =>
+const recordSuiteNotNeeded = (paths, { suiteCommand }, { tasks, tips, records, suiteVerdictOf, isDocumentsOnly }) =>
   [...records.keys()]
-    .filter((id) => isDocuments(id) && suiteVerdictOf(id) !== "passed")
+    .filter((id) => isDocumentsOnly(id) && suiteVerdictOf(id) !== "passed")
     .map((id) => writeSuiteRecord(paths, tasks[id].branch, suiteNotNeeded({ tip: tips.get(tasks[id].branch), command: suiteCommand, at: new Date() })))
     .includes(true);
 
@@ -2049,15 +2049,14 @@ const queueSuites = (paths, settings, dryRun) => {
     }
     return [];
   }
-  const found = readSuiteView(paths, settings);
-  const isNoted = found !== null && settings.suiteCommand !== null && !dryRun && recordSuiteNotNeeded(paths, settings, found);
-  const view = isNoted ? readSuiteView(paths, settings) : found;
+  const view = readSuiteView(paths, settings);
   // Left as they are: no branch read isn't no branch left to run.
   if (view === null) {
     console.log("the big tests wait: the mailbox's branches can't be read");
     return [];
   }
-  const { tasks, records, suiteVerdictOf } = view;
+  const { tasks, records, suiteVerdictOf, isDocumentsOnly } = view;
+  const isNoted = settings.suiteCommand !== null && !dryRun && recordSuiteNotNeeded(paths, settings, view);
   const answers = askedSuites(view, open.map(({ request }) => request));
   endSuiteRequests(paths, answers.flatMap(({ isOver, why }, index) => (isOver ? { ...open[index], why } : [])), dryRun);
   const wanted = settings.suiteCommand === null ? [] : withAsked(wantedSuites(view), askedEntries(answers));
@@ -2065,7 +2064,7 @@ const queueSuites = (paths, settings, dryRun) => {
   const acted = actOnFaults(paths, settings, view, records, dryRun);
   const recordNow = (id) => (acted === null ? records.get(id) : readSuiteRecord(paths, tasks[id].branch));
   const failed = [...records.keys()]
-    .filter((id) => suiteVerdictOf(id) === "failed")
+    .filter((id) => suiteVerdictOf(id) === "failed" && !isDocumentsOnly(id))
     .map((id) => {
       const { sha: tip, at, log, state } = recordNow(id);
       return { branch: tasks[id].branch, tip, at, log, ...(state === "failed" ? {} : { state }) };
@@ -3060,14 +3059,13 @@ const deleteBranch = (checkout, branch) => {
  * on top: a refresh pushed it and its end was lost (the loop killed, the connection cut). Its records written and its local
  * branch moved, as that refresh would have; the task as it then is, or as it was for anything else on top. A clean merge made
  * by hand in the loop's exact form counts as the loop's (ROL-D19): the light check may not have run there, the stack's full
- * check will. A record already written for that tip says more, or as much: it stays.
+ * check will, on documents too (CHK-D13). A record already written for that tip says more, or as much: it stays.
  */
 const recordLostRefresh = (paths, settings, task, base, tip) => {
   if (task.tip === undefined || tip === task.tip || !onlyBaseMerges(paths.checkout, task, task.tip, tip)) return task;
   console.log(`${task.id}: ${task.branch} was pushed at ${tip.slice(0, 12)} by a refresh whose end was lost: recorded now`);
   const isRecorded = readChecksRecord(paths, task.branch)?.sha === tip;
-  const { level, recordExtras } = afterLightCheck(paths.checkout, settings, { base, commit: tip });
-  const pushed = isRecorded ? {} : recordPush(paths, { ...task, base }, settings, paths.checkout, tip, level, recordExtras);
+  const pushed = isRecorded ? {} : recordPush(paths, { ...task, base }, settings, paths.checkout, tip, "light", { note: UNCHECKED_NOTE });
   moveLocalBranch(paths.checkout, task.branch, tip);
   return followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip, now: new Date() });
 };

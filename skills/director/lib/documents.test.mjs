@@ -19,11 +19,11 @@ test("CHK-D13: with nothing to set, documents are everything under docs/, every 
 });
 
 test("CHK-D13: the .txt files that are code by their name are code, wherever they are", () => {
-  for (const path of ["requirements.txt", "requirements-dev.txt", "api/requirements.txt", "docs/requirements.txt", "constraints.txt", "constraints-3.12.txt", "CMakeLists.txt", "src/lib/CMakeLists.txt"]) {
+  for (const path of ["requirements.txt", "requirements-dev.txt", "api/requirements.txt", "docs/requirements.txt", "constraints.txt", "constraints-3.12.txt", "CMakeLists.txt", "src/lib/CMakeLists.txt", "requirements/base.txt", "requirements/dev.txt", "api/requirements/prod.txt", "requirements/ci/test.txt", "constraints/base.txt"]) {
     assert.equal(changesOnlyDocuments([path]), false, path);
     assert.equal(changesOnlyDocuments([path], ["**"]), false, `${path}, with a list that holds it`);
   }
-  for (const path of ["my-requirements.txt", "requirements.md"]) assert.equal(changesOnlyDocuments([path]), true, path);
+  for (const path of ["my-requirements.txt", "requirements.md", "requirements/README.md"]) assert.equal(changesOnlyDocuments([path]), true, path);
 });
 
 test("CHK-D13: a branch is documents only when every path it changes is one; nothing changed, or nothing git can tell, is code", () => {
@@ -77,20 +77,20 @@ test("CHK-D13: such a record is no verdict of the full check, and says for its o
 });
 
 // The stacks below, ids bottom first: the documents-only branches are those named d….
-const isDocuments = (id) => id.startsWith("d");
+const isDocumentsOnly = (id) => id.startsWith("d");
 const done = (id, extra = {}) => ({ id, branch: `feat/${id}`, state: "done", tip: `tip-${id}`, ...extra });
 const tasks = Object.fromEntries(["a", "b", "c", "d1", "d2", "d3"].map((id) => [id, done(id)]));
 
 test("CHK-D13: a stack is checked up to its highest code branch, once; one of documents only, never", () => {
-  assert.deepEqual(checkedStacks([["a", "b"], ["c"]], isDocuments), [["a", "b"], ["c"]]);
-  assert.deepEqual(checkedStacks([["a", "d1", "b", "d2"], ["d3"], ["d4", "d5"]], isDocuments), [["a", "d1", "b"]]);
+  assert.deepEqual(checkedStacks([["a", "b"], ["c"]], isDocumentsOnly), [["a", "b"], ["c"]]);
+  assert.deepEqual(checkedStacks([["a", "d1", "b", "d2"], ["d3"], ["d4", "d5"]], isDocumentsOnly), [["a", "d1", "b"]]);
   // The documents' stack adds no run of its own: the other top's stands for the code they share.
-  assert.deepEqual(checkedStacks([["a", "d1"], ["a", "b"]], isDocuments), [["a", "b"]]);
-  assert.deepEqual(checkedStacks([["a", "d1"], ["a", "d2"]], isDocuments), [["a"]]);
+  assert.deepEqual(checkedStacks([["a", "d1"], ["a", "b"]], isDocumentsOnly), [["a", "b"]]);
+  assert.deepEqual(checkedStacks([["a", "d1"], ["a", "d2"]], isDocumentsOnly), [["a"]]);
 });
 
 test("CHK-D13: no run, no pass and no failure falls on a documents-only branch of a stack", () => {
-  const planned = (verdicts) => stackPlan(["a", "d1", "b"], (id) => verdicts[id], isDocuments);
+  const planned = (verdicts) => stackPlan(["a", "d1", "b"], (id) => verdicts[id], isDocumentsOnly);
   assert.deepEqual(planned({}), { run: "b" });
   assert.deepEqual(planned({ b: "pass" }), { passed: { by: "b", ids: ["a"] } });
   assert.deepEqual(planned({ b: "fail" }), { run: "a" });
@@ -99,14 +99,21 @@ test("CHK-D13: no run, no pass and no failure falls on a documents-only branch o
 });
 
 test("CHK-D13: the next full check goes to the highest code branch; documents above one that has its pass add none", () => {
-  const next = (verdicts) => stackToCheck({ tasks, stacks: [["a", "d1"], ["d2"]], verdictOf: (id) => verdicts[id], isDocuments }, undefined, new Set());
+  const next = (verdicts) => stackToCheck({ tasks, stacks: [["a", "d1"], ["d2"]], verdictOf: (id) => verdicts[id], isDocumentsOnly }, undefined, new Set());
   assert.deepEqual(next({}), { stack: ["a"], task: tasks.a });
   assert.equal(next({ a: "pass" }), undefined);
 });
 
+test("CHK-D13: the code under two tops is checked through its documents' stack while the other top can't run", () => {
+  const next = (given, unjudged = []) => stackToCheck({ tasks: { ...tasks, ...given }, stacks: [["a", "d1"], ["a", "b"]], verdictOf: () => undefined, isDocumentsOnly }, undefined, new Set(unjudged));
+  assert.deepEqual(next({}), { stack: ["a", "b"], task: tasks.b });
+  assert.deepEqual(next({ b: done("b", { upkeep: { state: "due" } }) }), { stack: ["a"], task: tasks.a });
+  assert.deepEqual(next({}, ["b"]), { stack: ["a"], task: tasks.a }, "b's check said nothing of the code");
+});
+
 test("CHK-D13: as a base, a documents-only branch is worth the code below it; with none below, it is a pass", () => {
   const verdicts = { a: "fail", b: "pass" };
-  const worth = (stack, id) => baseVerdict(stack, id, { verdictOf: (one) => verdicts[one], isDocuments });
+  const worth = (stack, id) => baseVerdict(stack, id, { verdictOf: (one) => verdicts[one], isDocumentsOnly });
   assert.equal(worth(["a", "d1", "d2"], "d2"), "fail");
   assert.equal(worth(["a", "b", "d1"], "d1"), "pass");
   assert.equal(worth(["c", "d1"], "d1"), undefined, "the code below has no verdict yet");
@@ -123,13 +130,13 @@ const viewOf = ({ stacks, when = "stack", suites = {}, refreshing = [], correcti
   merged: new Set(),
   records: new Map(Object.keys(suites).map((id) => [id, { at: "2027-01-02T09:00:00.000Z" }])),
   // The documents' own record says passed: none of the big tests ran on them.
-  suiteVerdictOf: (id) => suites[id] ?? (isDocuments(id) ? "passed" : undefined),
-  fullVerdictOf: (id) => (isDocuments(id) ? undefined : "pass"),
+  suiteVerdictOf: (id) => suites[id] ?? (isDocumentsOnly(id) ? "passed" : undefined),
+  fullVerdictOf: (id) => (isDocumentsOnly(id) ? undefined : "pass"),
   followsSoon: (id) => refreshing.includes(id),
   correctionPending: (id) => correcting.includes(id),
   hasOpenBase: (id) => onOthers.includes(id),
   failsBelow: (id) => onFailing.includes(id),
-  isDocuments,
+  isDocumentsOnly,
 });
 const summary = (entries) => entries.map(({ id, covers, waits }) => [id, covers.map((one) => one.id).join(" "), ...(waits === undefined ? [] : [waits])]);
 const wanted = (given) => summary(wantedSuites(viewOf(given)));
@@ -148,6 +155,12 @@ test("CHK-D13: documents above the code never make its big tests wait; those bel
   const stacks = [["d1", "a", "d2"]];
   assert.deepEqual(wanted({ stacks, refreshing: ["d2"], correcting: ["d2"] }), [["a", "a"]]);
   assert.deepEqual(wanted({ stacks, refreshing: ["d1"] }), [["a", "a", "its stack follows its base first"]]);
+});
+
+test("CHK-D13: the code under two tops gets its big tests, and its correction, while the other top is about to move", () => {
+  const given = { stacks: [["a", "d1"], ["a", "b"]], correcting: ["b"] };
+  assert.deepEqual(wanted(given), [["a", "a"], ["b", "a b", "a correction of its stack comes first"]]);
+  assert.deepEqual(faults({ ...given, suites: { a: "failed" } }), ["a"]);
 });
 
 test("CHK-D11, CHK-D13: a failure is traced and corrected on the code branches only; not when the documents under it stand on an unmerged branch", () => {

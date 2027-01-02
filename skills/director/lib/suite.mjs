@@ -7,6 +7,7 @@
 // tip } each, bottom first, itself last. `waits`: why it can't run yet; `notBefore` and `reason`: when it is tried again after
 // a run that judged nothing, and why; `asked`: when the user last asked for it (CHK-D12, suite-request.mjs); `run`: the run
 // under way.
+import { NOT_NEEDED } from "./documents.mjs";
 import { ENVIRONMENT_EXIT, flakyNote, flakyPart, runsAgain } from "./full-check.mjs";
 import { checkedStacks, codeBranches, stackPlan, stackWaits } from "./stack-check.mjs";
 
@@ -43,23 +44,26 @@ export const suiteVerdict = (record, tip) => {
 // What a stack is known by, for its big tests (wantedSuites, suiteFaults): `stacks`: stacksOf's; `suiteVerdictOf(id)`,
 // `fullVerdictOf(id)`: each branch's verdicts at its tip; `followsSoon(id)`: whether its branch is about to be refreshed;
 // `correctionPending(id)`: whether a correction of it is still to run; `hasOpenBase(id)`: whether it is built on an unmerged branch;
-// `failsBelow(id)`: whether that branch, whose tip it holds, is already known to fail; `isDocuments(id)`: whether it changes only
+// `failsBelow(id)`: whether that branch, whose tip it holds, is already known to fail; `isDocumentsOnly(id)`: whether it changes only
 // documents (CHK-D13): the big tests are never for it, and it only counts for what may move the code above it.
 
 /** Why a stack waits whose full check has not been run at its tips. */
 export const FULL_CHECK_FIRST = "its stack's full check comes first";
 
 /** Why a stack's big tests can't run yet: its tips are about to change, or its full check comes first; undefined when they can. */
-export const whyWaits = (stack, { tasks, fullVerdictOf, followsSoon, correctionPending, isDocuments }) => {
+export const whyWaits = (stack, { tasks, fullVerdictOf, followsSoon, correctionPending, isDocumentsOnly }) => {
   if (stackWaits(stack, tasks)) return "a session may move its stack";
   if (stack.some(correctionPending)) return "a correction of its stack comes first";
   if (stack.some(followsSoon)) return "its stack follows its base first";
-  return stackPlan(stack, fullVerdictOf, isDocuments).run === undefined ? undefined : FULL_CHECK_FIRST;
+  return stackPlan(stack, fullVerdictOf, isDocumentsOnly).run === undefined ? undefined : FULL_CHECK_FIRST;
 };
 
+/** CHK-D13: the stacks the big tests are for (checkedStacks): one about to move doesn't stand for another that isn't. */
+export const suiteStacks = (view) => checkedStacks(view.stacks, view.isDocumentsOnly, (stack) => ![undefined, FULL_CHECK_FIRST].includes(whyWaits(stack, view)));
+
 /** The part of a stack the big tests are for: its code branches, up to the highest that passes the full check. */
-export const testedPart = (stack, { fullVerdictOf, isDocuments }) => {
-  const code = codeBranches(stack, isDocuments);
+export const testedPart = (stack, { fullVerdictOf, isDocumentsOnly }) => {
+  const code = codeBranches(stack, isDocumentsOnly);
   return code.slice(0, code.map(fullVerdictOf).lastIndexOf("pass") + 1);
 };
 
@@ -89,7 +93,7 @@ export const suiteFaults = (view) => {
     const { fault } = suiteTrace(stack, tested, view);
     return fault === tested[0] && view.hasOpenBase(stack[0]) ? undefined : fault;
   };
-  return [...new Set(checkedStacks(view.stacks, view.isDocuments).map(faultOf).filter((id) => id !== undefined))];
+  return [...new Set(suiteStacks(view).map(faultOf).filter((id) => id !== undefined))];
 };
 
 /**
@@ -98,17 +102,17 @@ export const suiteFaults = (view) => {
  * has its own run anyway.
  */
 export const wantedSuites = (view) => {
-  const { stacks, tasks, tips, when, suiteVerdictOf, fullVerdictOf, isDocuments } = view;
+  const { tasks, tips, when, suiteVerdictOf, fullVerdictOf, isDocumentsOnly } = view;
   const memberOf = (id) => ({ id, branch: tasks[id].branch, tip: tips.get(tasks[id].branch) });
   /** The runs of a stack, each the ids it covers. */
   const runsOf = (stack, waits) => {
-    const tested = waits === undefined ? testedPart(stack, view) : codeBranches(stack, isDocuments);
+    const tested = waits === undefined ? testedPart(stack, view) : codeBranches(stack, isDocumentsOnly);
     if (when === "branch") return tested.filter((id) => waits !== undefined || fullVerdictOf(id) === "pass").map((id) => [id]);
     const traced = waits === undefined ? suiteTrace(stack, tested, view).run : undefined;
     if (traced !== undefined) return [tested.slice(0, tested.indexOf(traced) + 1)];
     return when === "asked" || tested.length === 0 ? [] : [tested];
   };
-  const wanted = checkedStacks(stacks, isDocuments).flatMap((stack) => {
+  const wanted = suiteStacks(view).flatMap((stack) => {
     const waits = whyWaits(stack, view);
     return runsOf(stack, waits)
       .filter((ids) => suiteVerdictOf(ids.at(-1)) === undefined)
@@ -197,6 +201,9 @@ export const suiteRecords = ({ id, covers }, { state, note, at, command, log }, 
   const below = state === "passed" ? covers.filter((member) => member.id !== id && verdictOf(member.id) === undefined) : [];
   return [...below.map((member) => recordOf(member, `suite: passed through ${top.branch} at ${time}${flaky}`)), recordOf(top, note)];
 };
+
+/** CHK-D13: the record of the big tests of a branch that changes only documents: none ran, none is needed. */
+export const suiteNotNeeded = ({ tip, command, at }) => ({ sha: tip, state: "passed", at: at.toISOString(), kind: command, log: "", note: `suite: ${NOT_NEEDED}` });
 
 /** CHK-D10: the status file's `suite`: what runs and since when, what waits and why, when each was asked for (CHK-D12), the tips that failed (absent when none), as given. */
 export const suiteStatus = ({ when, entries, failed }) => {

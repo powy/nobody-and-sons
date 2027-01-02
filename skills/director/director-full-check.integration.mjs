@@ -219,6 +219,25 @@ test("CHK-D13: on a task's branch of documents only, the light check is run and 
   assert.equal(ran(), "full");
 });
 
+test("CHK-D13: a base that git doesn't know gives documents the full check; a light check cut off is called so", () => {
+  const { home, shop } = makeHome("documents-base", { checkCommand: "trap 'exit 0' TERM; while :; do sleep 0.1; done", fullCheckCommand: "echo full ran", taskHours: 0.0003 });
+  git(shop, "update-ref", "refs/remotes/origin/main", "HEAD");
+  mkdirSync(join(shop, "docs"));
+  writeFileSync(join(shop, "docs", "guide.md"), "x\n");
+  git(shop, "add", ".");
+  git(shop, "commit", "-qm", "docs: a guide");
+  const tasks = join(home, "director", "shop", "tasks");
+  mkdirSync(tasks);
+  const onBase = (base) => {
+    writeFileSync(join(tasks, "a.json"), JSON.stringify({ id: "a", base }));
+    return run(home, shop);
+  };
+  assert.match(onBase("feat/gone").stdout, /^full ran$/m);
+  const cut = onBase("main");
+  assert.equal(cut.status, 1);
+  assert.match(cut.stderr, /the light check was cut off/);
+});
+
 test("DIR-R16: a full check killed before its end is no run beside the next ones", async () => {
   const { home, shop } = makeHome("killed", { maxConcurrentTasks: 2, fullCheckCommand: "exit 1" });
   const folder = join(home, "director", "shop");

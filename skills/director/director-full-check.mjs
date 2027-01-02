@@ -62,7 +62,7 @@ const taskBase = (folder) => {
 /** CHK-D13: the check this commit needs, as the loop judges it (checkNeeded); the full one when its base isn't known. */
 const neededHere = (folder, checkout, commit, settings) => {
   const base = taskBase(folder);
-  return base === null ? { level: "full", settings } : checkNeeded(checkout, settings, { base, commit });
+  return base === null ? { level: "full", name: "full check", settings } : checkNeeded(checkout, settings, { base, commit });
 };
 
 /** The loop's own check has none of the session's DIRECTOR_* variables: neither has this one. */
@@ -78,7 +78,7 @@ const lockCheckout = (checkout) => {
  * The command run in a clean copy of the commit: { status, durationMs, moved, beside }; `moved`: the copy left the commit
  * meanwhile; `beside`: another full check ran at the same time.
  */
-const runInCopy = (folder, checkout, commit, settings) => {
+const runInCopy = (folder, checkout, commit, name, settings) => {
   const { fullCheckCommand, taskHours } = settings;
   const copy = cleanCopy(checkout, commit, COPY_NAME);
   if (copy.problem !== undefined) throw new Error(`the clean copy of ${commit.slice(0, 12)} could not be made: ${copy.problem}`);
@@ -89,7 +89,7 @@ const runInCopy = (folder, checkout, commit, settings) => {
     const { ran: result, beside } = notedRun(folder, settings, commit, () =>
       spawnSync("sh", ["-c", fullCheckCommand], { cwd: copy.path, stdio: ["ignore", "inherit", "inherit"], env, timeout: Math.round(taskHours * HOUR_MS) }));
     const cutOff = result.error?.message ?? result.signal;
-    if (cutOff) console.error(`the full check was cut off: ${cutOff}`);
+    if (cutOff) console.error(`the ${name} was cut off: ${cutOff}`);
     // A command that ignores the time limit's signal may still exit 0; one that commits in its copy checked another commit.
     return { status: cutOff ? 1 : result.status, durationMs: Date.now() - startedAt, moved: git(copy.path, "rev-parse", "HEAD").out !== commit, beside };
   } finally {
@@ -103,15 +103,14 @@ const main = (args) => {
   const folder = directorFolder();
   const projectSettings = readSettings(folder);
   const commit = gitOrStop("rev-parse", "--verify", "HEAD");
-  const { level, settings } = neededHere(folder, checkout, commit, projectSettings);
-  const name = level === "documents" ? "light check" : "full check";
+  const { level, name, settings } = neededHere(folder, checkout, commit, projectSettings);
   if (level === "documents") console.log("documents only: the light check is the one this branch needs");
   if (git(checkout, "status", "--porcelain").out) console.error("uncommitted changes here are not in what is checked: the last commit only");
   lockCheckout(checkout);
   const pass = join(folder, checkPassPath(commit));
   // An earlier pass of this commit ends here: the last run is the one that counts.
   rmSync(pass, { force: true });
-  const { status, durationMs, moved, beside } = runInCopy(folder, checkout, commit, settings);
+  const { status, durationMs, moved, beside } = runInCopy(folder, checkout, commit, name, settings);
   // Again: another checkout at the same commit, under its own lock, may have recorded one meanwhile.
   if (status !== 0 || moved) rmSync(pass, { force: true });
   if (status !== 0) {

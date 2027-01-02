@@ -5,7 +5,7 @@
 // verdicts (their checks records) say what comes next: the top is run first; its pass stands for the whole stack; its
 // failure is traced by halves between the highest branch that passes and the lowest that fails, until the two touch.
 // No state is kept but the records, each for one tip: a branch that moves has no verdict, and the stack starts over.
-// A branch that changes only documents (`isDocuments(id)`, CHK-D13) takes no part in it: no run, and no verdict.
+// A branch that changes only documents (`isDocumentsOnly(id)`, CHK-D13) takes no part in it: no run, and no verdict.
 import { recordLevel } from "./checks-record.mjs";
 
 const NO_DOCUMENTS = () => false;
@@ -14,24 +14,24 @@ const NO_DOCUMENTS = () => false;
 export const isDocumentsRecord = (record, tip) => record?.sha === tip && record.result === "pass" && recordLevel(record) === "documents";
 
 /** CHK-D13: the branches of a stack that change more than documents. */
-export const codeBranches = (stack, isDocuments = NO_DOCUMENTS) => stack.filter((id) => !isDocuments(id));
+export const codeBranches = (stack, isDocumentsOnly = NO_DOCUMENTS) => stack.filter((id) => !isDocumentsOnly(id));
 
 /** CHK-D13: a stack up to its highest code branch; empty when it is documents only. */
-export const checkedPart = (stack, isDocuments = NO_DOCUMENTS) => stack.slice(0, stack.findLastIndex((id) => !isDocuments(id)) + 1);
+export const checkedPart = (stack, isDocumentsOnly = NO_DOCUMENTS) => stack.slice(0, stack.findLastIndex((id) => !isDocumentsOnly(id)) + 1);
 
 /**
  * CHK-D13: the stacks that the full check and the big tests are for: each up to its highest code branch, once, and not when
- * another holds that branch below its own: that one's run stands for it.
+ * another holds that branch below its own: that one's run stands for it, unless it can't run (`isHeldUp(stack)`) and this one can.
  */
-export const checkedStacks = (stacks, isDocuments = NO_DOCUMENTS) => {
-  const parts = stacks.map((stack) => checkedPart(stack, isDocuments)).filter((part) => part.length > 0);
-  const isHeld = (top, index) => parts.some((other, place) => other.includes(top) && (other.at(-1) !== top || place < index));
-  return parts.filter((part, index) => !isHeld(part.at(-1), index));
+export const checkedStacks = (stacks, isDocumentsOnly = NO_DOCUMENTS, isHeldUp = () => false) => {
+  const parts = stacks.map((stack) => checkedPart(stack, isDocumentsOnly)).filter((part) => part.length > 0);
+  const holds = (other, place, part, index) => other.includes(part.at(-1)) && (other.at(-1) !== part.at(-1) || place < index);
+  return parts.filter((part, index) => !parts.some((other, place) => holds(other, place, part, index) && (!isHeldUp(other) || isHeldUp(part))));
 };
 
 /** CHK-D13: what a branch of a stack is worth as a base: its own verdict, or, for documents, that of the code below it: a pass when there is none. */
-export const baseVerdict = (stack, id, { verdictOf, isDocuments = NO_DOCUMENTS }) => {
-  const code = codeBranches(stack.slice(0, stack.indexOf(id) + 1), isDocuments).at(-1);
+export const baseVerdict = (stack, id, { verdictOf, isDocumentsOnly = NO_DOCUMENTS }) => {
+  const code = codeBranches(stack.slice(0, stack.indexOf(id) + 1), isDocumentsOnly).at(-1);
   return code === undefined ? "pass" : verdictOf(code);
 };
 
@@ -66,8 +66,8 @@ export const stackWaits = (stack, tasks) => stack.some((id) => [tasks[id].upkeep
  * `run`, the branch to check next; `passed` { by, ids }, the branches without a verdict that a pass above them covers;
  * `fault`, the lowest branch that fails, once known; `failed` { by, ids }, the branches above it without a verdict.
  */
-export const stackPlan = (branches, verdictOf, isDocuments) => {
-  const stack = codeBranches(branches, isDocuments);
+export const stackPlan = (branches, verdictOf, isDocumentsOnly) => {
+  const stack = codeBranches(branches, isDocumentsOnly);
   const verdicts = stack.map(verdictOf);
   const unknown = (from, to) => stack.slice(from, to).filter((_, index) => verdicts[from + index] === undefined);
   const highestPass = verdicts.lastIndexOf("pass");
@@ -85,14 +85,16 @@ export const stackPlan = (branches, verdictOf, isDocuments) => {
  * CHK-D8: the first stack that needs a run (stackPlan) and the task to run it on, { stack, task }, or undefined: among the
  * stacks holding one of `ids`, in their order, when given; never one of `unjudged`. `stack`: its checkedStacks part.
  */
-export const stackToCheck = ({ tasks, stacks, verdictOf, isDocuments }, ids, unjudged) => {
+export const stackToCheck = ({ tasks, stacks, verdictOf, isDocumentsOnly }, ids, unjudged) => {
   const rank = (stack) => ids.findIndex((id) => stack.includes(id));
-  const checked = checkedStacks(stacks, isDocuments);
+  const taskToRun = (stack) => tasks[stackPlan(stack, verdictOf, isDocumentsOnly).run];
+  const isHeldUp = (stack) => stackWaits(stack, tasks) || unjudged.has(taskToRun(stack)?.id);
+  const checked = checkedStacks(stacks, isDocumentsOnly, isHeldUp);
   const asked = ids === undefined ? checked : checked.filter((stack) => rank(stack) !== -1).sort((a, b) => rank(a) - rank(b));
   return asked
-    .filter((stack) => !stackWaits(stack, tasks))
-    .map((stack) => ({ stack, task: tasks[stackPlan(stack, verdictOf, isDocuments).run] }))
-    .find(({ task }) => task !== undefined && !unjudged.has(task.id));
+    .filter((stack) => !isHeldUp(stack))
+    .map((stack) => ({ stack, task: taskToRun(stack) }))
+    .find(({ task }) => task !== undefined);
 };
 
 /**

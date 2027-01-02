@@ -39,19 +39,19 @@ const readChangedPaths = (checkout, base, commit) => {
 };
 
 /**
- * CHK-D13: the check a commit of a branch needs before it is delivered: { level, settings }: "full", or "documents" when it
- * changes only documents against `base`; `settings`: the project's, whose full check is then its light one. Without a light
- * check, every branch needs the full one.
+ * CHK-D13: the check a commit of a branch needs before it is delivered: { level, name, settings }: "full", or "documents" when it
+ * changes only documents against `base`; `name`: what that check is called; `settings`: the project's, whose full check is
+ * then its light one. Without a light check, every branch needs the full one.
  */
 export const checkNeeded = (checkout, settings, { base, commit }) => {
   const { checkCommand, fullCheckCommand, documentPaths } = settings;
-  const isDocuments = checkCommand !== null && fullCheckCommand !== null && changesOnlyDocuments(readChangedPaths(checkout, base, commit), documentPaths);
-  return isDocuments ? { level: "documents", settings: { ...settings, fullCheckCommand: checkCommand } } : { level: "full", settings };
+  const isDocumentsOnly = checkCommand !== null && fullCheckCommand !== null && changesOnlyDocuments(readChangedPaths(checkout, base, commit), documentPaths);
+  return isDocumentsOnly ? { level: "documents", name: "light check", settings: { ...settings, fullCheckCommand: checkCommand } } : { level: "full", name: "full check", settings };
 };
 
 /**
  * CHK-D8: the done, unmerged tasks as their stacks' checks need them: { tasks, tips, stacks (stacksOf's), recordOf(id),
- * verdictOf(id), isDocuments(id) (CHK-D13) }, their records read now.
+ * verdictOf(id), isDocumentsOnly(id) (CHK-D13) }, their records read now.
  */
 export const readStacks = (paths, tips, merged) => {
   const tasks = readTasks(paths.tasks);
@@ -65,7 +65,7 @@ export const readStacks = (paths, tips, merged) => {
     stacks: stacksOf({ order, tasks, bases, tips, contains: (lower, upper) => contains(paths.checkout, lower, upper) }),
     recordOf,
     verdictOf: (id) => fullVerdict(recordOf(id), tips.get(tasks[id].branch)),
-    isDocuments: (id) => isDocumentsRecord(recordOf(id), tips.get(tasks[id].branch)),
+    isDocumentsOnly: (id) => isDocumentsRecord(recordOf(id), tips.get(tasks[id].branch)),
   };
 };
 
@@ -99,7 +99,7 @@ export const readSuiteView = (paths, { suiteWhen }) => {
   const fetched = readFetchedTips(checkout);
   if (fetched === null) return null;
   const merged = mergedTasks(checkout, readTasks(paths.tasks), { fetch: false });
-  const { tasks, tips, stacks, verdictOf: fullVerdictOf, isDocuments } = readStacks(paths, fetched, merged);
+  const { tasks, tips, stacks, verdictOf: fullVerdictOf, isDocumentsOnly } = readStacks(paths, fetched, merged);
   const records = new Map([...new Set(stacks.flat())].map((id) => [id, readSuiteRecord(paths, tasks[id].branch)]));
   const suiteVerdictOf = (id) => suiteVerdict(records.get(id), tips.get(tasks[id].branch));
   const followsSoon = (id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh";
@@ -111,5 +111,5 @@ export const readSuiteView = (paths, { suiteWhen }) => {
     const baseTip = tips.get(base);
     return base !== "main" && suiteVerdict(readSuiteRecord(paths, base), baseTip) === "failed" && contains(checkout, baseTip, tips.get(tasks[id].branch));
   };
-  return { stacks, tasks, tips, when: suiteWhen, merged, records, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow, isDocuments };
+  return { stacks, tasks, tips, when: suiteWhen, merged, records, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow, isDocumentsOnly };
 };
