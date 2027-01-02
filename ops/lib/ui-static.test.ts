@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isEngineFile } from "./engine.mjs";
 import { busyPage, runPageEnd, runPageStart } from "./ui-actions.mjs";
+import { devicesPage } from "./ui-devices-page.ts";
 import { staticFileAt, stylesheetAddress } from "./ui-static.ts";
 import { refusalPage, renderHome } from "./ui.mjs";
 
@@ -50,7 +51,14 @@ const emptyFacts = { ...facts, projects: [], disks: null, lastPrune: null, runs:
 const ended = { status: 0, signal: null, fileError: "disk full", pageSkipped: true };
 const realOffer = { kind: "real", label: "start shop", formToken: "t", realToken: "r" };
 const terminalOffer = { kind: "terminal", nbsLine: "nbs factory update", sudoLines: ["sudo x"] };
+const devicesFacts: Parameters<typeof devicesPage>[0] = {
+  devices: { ok: true, devices: [{ id: "d1", name: "phone", login: "me@example.com", rights: "read", secretHash: "", created: facts.disks.at, lastSeen: facts.disks.at }] },
+  acts: { ok: true, lines: [{ id: "a1", time: facts.disks.at, device: "phone", login: "me@example.com", what: "nbs stop shop", project: "shop", result: "exited with 0" }], unreadable: 1 },
+  refusals: { ok: true, lines: [{ time: facts.disks.at, count: 2 }], unreadable: 0 },
+  running: undefined,
+};
 const pages: Record<string, string> = {
+  devices: devicesPage(devicesFacts),
   home: renderHome(facts),
   "home without a project": renderHome(emptyFacts),
   busy: busyPage({ label: "nbs start shop", started: "2026-12-04T10:00:00Z" }),
@@ -81,6 +89,7 @@ test("RMT-R9: no table is wider than a card: its headings are apart, and each ce
   const tables = Object.values(pages).flatMap((html) => html.match(/<table>.*?<\/table>/gs) ?? []);
   assert.equal(tables.length, Object.values(pages).join("").split("<table").length - 1, "a table with attributes is not read here");
   assert.ok(tables.some((table) => table.includes("me/shop")) && tables.some((table) => table.includes("archive")), "the projects and the disks");
+  assert.ok(tables.some((table) => table.includes("Last seen")) && tables.some((table) => table.includes("nbs stop shop")), "the devices and their acts");
   for (const table of tables) {
     const [, head, body] = table.match(/^<table><thead><tr>(.*?)<\/tr><\/thead><tbody>(.*)<\/tbody><\/table>$/s) ?? [];
     assert.ok(head && body, table);
