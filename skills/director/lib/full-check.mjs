@@ -92,9 +92,9 @@ export const unsetVerdict = () => ({
   question: 'The session ended done, but settings.json has no fullCheckCommand, so nothing was pushed. What is the project\'s full check command? Recommended: set it ("true" when the project has nothing to run), then unblock the task.',
 });
 
-/** CHK-R5: the retry prompt's part about the last failed full check: its command, its log, its tail; "" when none. */
+/** CHK-R5: the retry prompt's part about the last failed full check: its command, its log, its tail; "" when none. An interrupted attempt since says nothing of it (ROL-R16). */
 export const lastCheckText = (task) => {
-  const last = task?.attempts?.at(-1);
+  const last = task?.attempts?.findLast((attempt) => attempt.result !== "interrupted");
   const check = last?.check;
   // A check that blocked the task (exit 75: the environment) is no code to fix: the user's answer comes as a correction.
   if (!check || last.result === "blocked") return "";

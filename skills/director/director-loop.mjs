@@ -127,7 +127,7 @@ const lastSessionCommit = (checkout, branch, ref) => {
   return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
 };
 
-/** ROL-R7: whether `tip` is `from` with nothing on top but the loop's merges of the task's base, or of main: another branch's work was merged by hand. */
+/** ROL-R7, FLW-R4: whether `tip` is `from` with nothing on top but the loop's merges of the task's base, or of main: another branch's work was merged by hand. */
 const onlyBaseMerges = (checkout, task, from, tip) => {
   if (tip === from) return true;
   const read = readCommit(checkout, tip);
@@ -165,7 +165,7 @@ const tryWrite = (what, write) => {
  * attempt started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
-// `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
+// `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's, an impact's or a re-check's push (CHK-R1, R7, ROL-R7),
 // "light" for a refresh's or a short upkeep's (CHK-D9). `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
 const recordPush = (paths, task, settings, checkout, tip, level, recordExtras) => {
   try {
@@ -403,7 +403,7 @@ const blockOnCommitFailure = (paths, task, attempt, commitError) => {
   const where = attempt.checkout ?? paths.checkout;
   const reason = `the end-of-attempt commit failed: ${commitError}`;
   const blocked = endAttempt(task, { now: new Date(), result: "blocked", reason, question: `The loop could not commit what the session left in ${where} (${commitError}). The work is still there, uncommitted. What should change (free space, a hook, a lock) before the task is tried again?` }, 0);
-  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, blocked))) unsaved.set(task.id, blocked);
+  saveEnd(paths, { ended: blocked });
   console.log(`${task.id}: attempt ${blocked.attempts.length} blocked: ${reason}; the work stays in ${where}`);
   return blocked;
 };
@@ -632,7 +632,7 @@ const leaveBranch = (folder, commit) => {
 
 /**
  * ROL-R8: the checkout taken off a branch already delivered (mustLeaveBranch): checked out, its local branch could not
- * follow. At the loop's start, and after an upkeep or impact session, which a loop before ROL-S3 ran there.
+ * follow. At the loop's start, after a re-check's delivery (ROL-R7), and after an upkeep or impact session, which a loop before ROL-S3 ran there.
  */
 const leaveDeliveredBranch = (paths, dryRun) => {
   const branch = git(paths.checkout, "branch", "--show-current").out;
@@ -644,16 +644,26 @@ const leaveDeliveredBranch = (paths, dryRun) => {
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
 // `signalled`: the tasks whose session got the stop's, or the correction's (`interruptedFor`, ROL-R16), SIGINT this
 // step: alive when it came, judged as such.
-// DSK-Q7: tasks whose ended state could not be written (a full disk): kept in memory, written again at the next step.
+// DSK-Q7: tasks whose end could not be written (a full disk), saveEnd's argument: kept in memory, written again at the next step.
 // Without it the next step would read "running" from the file and judge, check and push the same attempt again.
 // Kept in this process only: a restart meets the attempt again (a second full check; the same push changes nothing).
 const unsaved = new Map();
 
+/**
+ * An attempt's end written: the impacts that a correction (`correction`, its file; undefined: none) makes due, from `from`, the
+ * tip before it (FLW-R11), first: once the task says done, nothing would make them again. Kept in `unsaved` when it can't all be.
+ */
+const saveEnd = (paths, { ended, correction, from }) => {
+  const hasImpacts = correction === undefined || makeImpactsDue(paths, ended, correction, from);
+  if (hasImpacts && tryWrite(`${ended.id}: its task file`, () => writeTask(paths.tasks, ended))) unsaved.delete(ended.id);
+  else unsaved.set(ended.id, { ended, correction, from });
+};
+
 const settleRunning = (paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled = new Set() }) => {
   const kept = unsaved.get(task.id);
   if (kept && !dryRun) {
-    if (tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, kept))) unsaved.delete(task.id);
-    return kept;
+    saveEnd(paths, kept);
+    return kept.ended;
   }
   const attempt = task.attempts.at(-1);
   const sessionPath = join(paths.sessions, attempt.session);
@@ -695,9 +705,8 @@ const settleRunning = (paths, task, settings, { now, stopRequested, interruptedF
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
   const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
   const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
-  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) unsaved.set(task.id, ended);
   // FLW-R11: `task.tip`, the tip before the attempt, is where the correction's diff starts.
-  if (correctionEnds) makeImpactsDue(paths, ended, attempt.correction, task.tip);
+  saveEnd(paths, { ended, correction: correctionEnds ? attempt.correction : undefined, from: task.tip });
   tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200)));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
   return ended;
@@ -787,7 +796,7 @@ const endCorrection = (paths, task, file, result) => {
 };
 
 /**
- * FLW-R11: a correction of `task` (as written) ended done with a new tip (`from`: its tip before) makes an impact due on
+ * FLW-R11: a correction of `task` (as it ends) ended done with a new tip (`from`: its tip before) makes an impact due on
  * each done branch built on it; written here, committed with the task's end. Whether all were written.
  */
 const makeImpactsDue = (paths, task, file, from) => {
@@ -983,7 +992,7 @@ const interruptionOf = (paths, project, settings, { tasks, items, pausedAt, dryR
   // waits for, may have moved.
   const isDelivering = settings.correctionsInterrupt && Object.values(tasks).some((task) => task.state === "done" && !isRetired(task));
   const isWatching = isDelivering || (names.length > 0 && stuckCorrections(viewOfLastFetch()).length > 0);
-  const fetched = isWatching && !dryRun ? mailboxTips(paths.checkout, false, BESIDE_A_SESSION) : null;
+  const fetched = isWatching && !dryRun ? mailboxTips(paths.checkout, false, SIDE_EFFECT_FREE_FETCH) : null;
   const view = fetched === null ? viewOfLastFetch() : viewWith(fetched);
   const stuck = stuckCorrections(view);
   const [first] = correctionsDue(view, settings);
@@ -1616,8 +1625,8 @@ const mailboxTips = (checkout, dryRun, flags = []) => {
   }
   return git(checkout, "fetch", "-q", ...flags, "origin").status === 0 ? fetchedTips(checkout) : null;
 };
-/** mailboxTips' `flags` while a session works in the same repository: its FETCH_HEAD is left alone, and no gc starts. */
-const BESIDE_A_SESSION = ["--no-write-fetch-head", "--no-auto-maintenance"];
+/** A fetch that changes nothing but what it was asked for: FETCH_HEAD is left alone, and no gc starts. Beside a session in the same repository, and in a dry run. */
+const SIDE_EFFECT_FREE_FETCH = ["--no-write-fetch-head", "--no-auto-maintenance"];
 
 /** The mailbox's branches and their tips, as last fetched. */
 const fetchedTips = (checkout) => {
@@ -2235,8 +2244,8 @@ const endStuckImpact = (paths, { id, corrections, result, summary }) => {
 };
 
 /**
- * ROL-R10: each impact that can no longer become ready, by the mailbox as last fetched, ended with why. At each step, a build session running or not: it would
- * hold the impacts above it until that ends.
+ * ROL-R10: each impact that can no longer become ready, by the mailbox as last fetched, ended with why. At each
+ * step that is neither paused nor stopping, a build session running or not: it would hold the impacts above it until that ends.
  */
 const endStuckImpacts = (paths, dryRun) => {
   const tasks = readTasks(paths.tasks);
@@ -2290,16 +2299,21 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full", delivered.recordExtras) : {};
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   const ended = impactEnded({ ...task, ...pushed }, { now, result: result.result, summary: result.reason ?? "", question: result.question, pushed: delivered.tip });
+  const setAnswerAside = () => existsSync(answerPath) && renameSync(answerPath, `${answerPath}.${stamp(now)}`);
+  // Refused, its folder goes back before the result is written: judged again after a loop that dies in between, it would be at its
+  // branch's tip, so "unchanged". Without its answer it has failed, or is due again when its log ends on the quota's refusal.
+  if (delivered.problem) setAnswerAside();
   const putSessionBack = () => putFolderBack(paths, `${task.id}: its impact session`, impact, changed);
   // Pushed: its folder goes back only once all is written, as after an upkeep.
   if (!delivered.tip) putSessionBack();
-  writeTask(paths.tasks, ended);
-  // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota).
+  // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota): before the
+  // impact's own end, so that a loop that dies in between judges the session again and loses no line of the report.
   if (ended.impact === undefined) {
     for (const corrected of withPropagation(readTasks(paths.tasks), impact.corrections, { task: task.id, result: result.result, summary: result.reason ?? "", question: result.question, tip: delivered.tip })) writeTask(paths.tasks, corrected);
   }
+  writeTask(paths.tasks, ended);
   if (delivered.tip) putSessionBack();
-  if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
+  setAnswerAside();
   commitFolder(paths.folder, `director: ${task.id} impact ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   if (delivered.tip) console.log(`${task.id}: the impact session changed ${task.branch}: checked and pushed`);
   else console.log(`${task.id}: its impact session ended (${result.result}: ${result.reason})${ended.impact ? ": tried again later" : ""}`);
@@ -2369,7 +2383,7 @@ const putBranchesBack = (checkout, who, running, changed) => {
   }
 };
 
-/** FLW-R5: a session's folder put back on `returnTo` (a branch, or a commit), what it left uncommitted undone. */
+/** FLW-R4, R5: a session's folder, or a failed refresh's, put back on `returnTo` (a branch, or a commit), what it left uncommitted undone. */
 const putBack = (folder, returnTo) => {
   if (mergeInProgress(folder)) git(folder, "merge", "--abort");
   git(folder, "reset", "-q", "--hard");
@@ -2446,7 +2460,7 @@ const chooseSession = (folder, task, settings, { project, outcomePath, checkLog 
 /**
  * FLW-R5, FLW-D18, ROL-R8: the first upkeep due whose pair of tips is still the mailbox's, started in the corrector's worktree at the
  * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it. `tasks`: those
- * to choose among (a walk's, only the branch it is at).
+ * to choose among (a walk's or a repair's, only the branch it is at).
  */
 const startDueUpkeep = (paths, project, settings, tips, merged, tasks = readTasks(paths.tasks)) => {
   const task = nextUpkeep(tasks, tips, merged);
@@ -2673,8 +2687,8 @@ const dryRunMain = (checkout, tips) => {
   const tip = tips.get("main");
   if (tip === undefined) return "origin/main";
   if (git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0) return tip;
-  // No ref, no FETCH_HEAD, no maintenance (gc --auto would repack): objects only (review).
-  const fetched = git(checkout, "fetch", "-q", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "refs/heads/main");
+  // No ref either: objects only (review).
+  const fetched = git(checkout, "fetch", "-q", ...SIDE_EFFECT_FREE_FETCH, "--refmap=", "origin", "refs/heads/main");
   return fetched.status === 0 && git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0 ? tip : "origin/main";
 };
 
@@ -2715,6 +2729,22 @@ const deleteBranch = (checkout, branch) => {
 
 /** followDue on this checkout's commits; `tips` is updated after each push, so a branch sees its base's new tip. */
 const followDueIn = (checkout, tips, task, base) => followDue(task, base, { tips, contains: (lower, upper) => contains(checkout, lower, upper) });
+
+/**
+ * FLW-R4: a branch already following whose mailbox tip (`tip`) is another than the one recorded, with only the loop's merges
+ * on top: a refresh pushed it and its end was lost (the loop killed, the connection cut). Its records written and its local
+ * branch moved, as that refresh would have; the task as it then is, or as it was for anything else on top. A clean merge made
+ * by hand in the loop's exact form counts as the loop's (ROL-D19): the light check may not have run there, the stack's full
+ * check will. A record already written for that tip says more, or as much: it stays.
+ */
+const recordLostRefresh = (paths, settings, task, base, tip) => {
+  if (task.tip === undefined || tip === task.tip || !onlyBaseMerges(paths.checkout, task, task.tip, tip)) return task;
+  console.log(`${task.id}: ${task.branch} was pushed at ${tip.slice(0, 12)} by a refresh whose end was lost: recorded now`);
+  const isRecorded = readChecksRecord(paths, task.branch)?.sha === tip;
+  const pushed = isRecorded ? {} : recordPush(paths, { ...task, base }, settings, paths.checkout, tip, "light", { note: UNCHECKED_NOTE });
+  moveLocalBranch(paths.checkout, task.branch, tip);
+  return followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip, now: new Date() });
+};
 
 /**
  * FLW-R4: a branch already following: its mark cleared (FLW-R6), and its base main once the branch it stacked on was
@@ -2758,7 +2788,7 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
     const { decision, branchTip, baseTip } = followDueIn(checkout, tips, task, base);
     if (decision === "unknown" || decision === "held") continue;
     if (decision === "current") {
-      const updated = alreadyFollowing(paths, task, base);
+      const updated = alreadyFollowing(paths, recordLostRefresh(paths, settings, task, base, branchTip), base);
       if (updated !== task) {
         writeTask(paths.tasks, updated);
         changed.push(task.id);
@@ -2776,7 +2806,9 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
       continue;
     }
     const result = refreshBranch(paths, task, settings, base, baseTip);
-    if (result.tip === undefined) git(corrector, "reset", "-q", "--hard", branchTip);
+    // Undone before the folder moves: a check may have left it on a local branch, which a reset to a commit would move;
+    // and not at all when the check removed its .git: git would act on a repository above it (the next job makes it again).
+    if (result.tip === undefined && isWorktreeOf(checkout, corrector)) putBack(corrector, { branch: "", sha: branchTip });
     if (result.later !== undefined) {
       console.log(`${task.id}: ${task.branch} not brought up to ${base} yet: ${result.later}`);
       unpushed.push(result.later);
@@ -3027,12 +3059,10 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
       }
     }
   }
+  // The signalled ones first: none is checked, and until its end is written a loop that dies leaves it a failed attempt.
+  const toSettle = Object.values(tasks).filter((task) => task.state === "running").sort((a, b) => Number(signalled.has(b.id)) - Number(signalled.has(a.id)));
   // Without settings ever read (wrong from the start), the running attempt waits for them; a stop is still answered.
-  const settled = settings
-    ? Object.values(tasks)
-        .filter((task) => task.state === "running")
-        .map((task) => settleRunning(paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled }))
-    : [];
+  const settled = settings ? toSettle.map((task) => settleRunning(paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled })) : [];
   const fill = settings ? settleFill(paths, settings, { cutRequested: stopRequested || interruptedFor !== undefined, dryRun }) : readFill(paths.fill);
   // FLW-R5, FLW-D18: a running upkeep session holds the loop, like a fill; a stop interrupts it.
   const upkeeps = settings ? Object.values(tasks).filter((task) => task.upkeep?.state === "running") : [];
@@ -3082,7 +3112,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // ROL-R16: an interrupted task goes on once the corrections are done, the repairs too: never beside one, nor while one waits for the
   // running sessions' end.
   const correcting = interruption.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
-  const resumed = parsedSettings.ok && !correcting && running.length < settings.maxConcurrentTasks ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
+  const resumed = parsedSettings.ok && !correcting && running.length < settings.allowedBuilders ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
   if (resumed === "started") return { state: "running", settings };
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
   // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt. Not one
