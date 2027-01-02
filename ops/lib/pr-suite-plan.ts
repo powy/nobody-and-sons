@@ -101,11 +101,17 @@ export const parseDocumentSuite = (value: unknown): DocumentSuite | undefined =>
   return { state: state as SuiteState, at, corrections };
 };
 
+/** SND-R5: whether a branch still needs the suite to pass at its tip; never without a suite. */
+export const lacksSuite = (suite: BranchSuite | null | undefined): suite is BranchSuite => Boolean(suite && suite.state !== "passed");
+
+/** SND-R5: the command that asks for the suite of every stack that lacks it; of one branch, with its name after it. */
+export const askForSuite = (project: string): string => `nbs director suite ${project}`;
+
 /** SND-R3, SND-D2: the approval's lines naming each of `names` that the suite hasn't passed at its tip; none without a suite. */
 export const unsuitedLines = (names: string[], { suites, copyAge }: ChecksFacts): string[] => {
   const unsuited = names.flatMap((name) => {
     const found = suites?.get(name);
-    return found && found.state !== "passed" ? [`    ${shownValue(name)}: ${suiteText(found)}`] : [];
+    return lacksSuite(found) ? [`    ${shownValue(name)}: ${suiteText(found)}`] : [];
   });
   return unsuited.length ? [`  sent without the suite passed at its tip (${copyAgeText(copyAge)}):`, ...unsuited] : [];
 };
