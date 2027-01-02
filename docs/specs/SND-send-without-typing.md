@@ -168,7 +168,7 @@ Feature flag: none — cleanup after validation in production: none
 | SND-S9 | nbs pr --approve sends exactly the prepared plan, or refuses when anything moved | SND-R7, SND-R11, SND-R12 | usable alone | branch `feat/send-approve` | [S9](../reports/SND/S9_2027-01-02-0018Z_none_send-approve.md) | in review |
 | SND-S10 | nbs pr --retitle updates an open pull request's title and description from its report | SND-R10, SND-R11 | usable alone | branch `feat/send-retitle` | [S10](../reports/SND/S10_2027-01-02-0055Z_none_send-retitle.md) | in review |
 | SND-S12 | The list says which branches of a batch can't be merged one after the other | SND-R13 | usable alone: one more line per branch, and `--ready` leaves a conflicting branch out | branch `feat/send-batch-conflicts` | [S12](../reports/SND/S12_2027-01-02-0132Z_none_send-batch-conflicts.md) | in review |
-| SND-S11 | Review of the whole feature of sending without typing, with the fixes it calls for | SND-R1 to SND-R13 | no new behavior | | none | todo |
+| SND-S11 | Review of the whole feature of sending without typing, with the fixes it calls for | SND-R1 to SND-R13 | no new behavior | branch `fix/send-review` | [S11](../reports/SND/S11_2027-01-02-0215Z_none_send-review.md) | in review |
 
 ### Slicing rationale
 
