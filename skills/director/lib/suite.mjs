@@ -118,7 +118,7 @@ const shareABranch = (one, other) => one.covers.some(({ id }) => other.covers.so
 /**
  * CHK-D10: the queue once it holds what is `wanted`: the running entry stays; one still wanted keeps its place; one whose
  * stack moved gives it to the stack's new top; the others leave, and what is new comes last. CHK-D12: what was asked for goes
- * before the rest, and isn't put off by a run that judged nothing before it was asked.
+ * before the rest, and isn't put off by a run that judged nothing before it was asked, nor by a full check once it has passed.
  */
 export const queueAfter = (entries, wanted, now) => {
   const askedAt = (entry) => wanted.find((one) => isSame(entry, one))?.asked;
@@ -132,7 +132,8 @@ export const queueAfter = (entries, wanted, now) => {
       const next = same ?? left.find((one) => !isQueued(one) && shareABranch(one, entry));
       if (next === undefined) return { kept, left };
       const isAskedSince = next.asked !== undefined && entry.notBefore !== undefined && Date.parse(next.asked) > Date.parse(entry.notBefore) - RETRY_MS;
-      const held = same !== undefined && entry.notBefore !== undefined && !isAskedSince ? { notBefore: entry.notBefore, reason: entry.reason } : {};
+      const isCheckedSince = entry.waits === FULL_CHECK_FIRST && next.waits !== FULL_CHECK_FIRST;
+      const held = same !== undefined && entry.notBefore !== undefined && !isAskedSince && !isCheckedSince ? { notBefore: entry.notBefore, reason: entry.reason } : {};
       return { kept: [...kept, { ...next, queuedAt: entry.queuedAt, ...held }], left: left.filter((one) => one !== next) };
     },
     { kept: [], left: open },
@@ -141,10 +142,13 @@ export const queueAfter = (entries, wanted, now) => {
   return [...running, ...next.filter(({ asked }) => asked !== undefined), ...next.filter(({ asked }) => asked === undefined)];
 };
 
+/** Whether an entry put off until `notBefore` still is. */
+export const isPutOff = (notBefore, now) => notBefore !== undefined && Date.parse(notBefore) > now.getTime();
+
 /** CHK-D10: the entry to run now, or undefined: none while one runs; only of the stacks holding one of `ids`, when given. */
 export const nextEntry = (entries, { now, ids }) => {
   if (entries.some((entry) => entry.run !== undefined)) return undefined;
-  const isReady = ({ waits, notBefore }) => waits === undefined && (notBefore === undefined || Date.parse(notBefore) <= now.getTime());
+  const isReady = ({ waits, notBefore }) => waits === undefined && !isPutOff(notBefore, now);
   return entries.find((entry) => isReady(entry) && (ids === undefined || entry.covers.some(({ id }) => ids.includes(id))));
 };
 

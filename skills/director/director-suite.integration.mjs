@@ -48,10 +48,10 @@ const makeHome = (name, { settings = { suiteCommand: "npm run big" }, suites = {
     put(join(folder, "checks", "feat", `${id}.json`), { sha: tip, level: "full", result: "pass" });
     if (suites[id]) put(join(folder, "suites", "feat", `${id}.json`), { sha: tip, state: suites[id], at: "2027-01-02T11:00:00.000Z" });
   });
-  const requests = () => readdirSync(folder).filter((file) => file.startsWith(SUITE_REQUEST)).map((file) => parseSuiteRequest(readFileSync(join(folder, file), "utf8")));
+  const requests = () => readdirSync(folder).filter((file) => file.startsWith(SUITE_REQUEST)).map((file) => parseSuiteRequest(readFileSync(join(folder, file), "utf8"), new Date()));
   const ask = (...args) =>
     spawnSync("bash", [at("nbs-director"), "suite", ...args], { encoding: "utf8", env: { ...process.env, HOME: home, NBS_NODE: process.execPath, NBS_DIRECTOR_SUITE: at("director-suite.mjs") } });
-  return { ask, requests };
+  return { ask, requests, checkout };
 };
 const lastLine = ({ stdout }) => stdout.trimEnd().split("\n").at(-1);
 
@@ -113,6 +113,17 @@ test("CHK-D12: a request for every stack counts a delivered branch whose correct
   assert.match(result.stdout, /^feat\/z: waits/m);
   assert.equal(lastLine(result), "big tests asked");
   assert.equal(requests().length, 1);
+});
+
+test("CHK-D12: a checkout whose branches can't be read is refused, never taken for nothing to run", () => {
+  const { ask, requests, checkout } = makeHome("unread");
+  rmSync(checkout, { recursive: true });
+  for (const args of [["shop"], ["shop", "feat/a"]]) {
+    const result = ask(...args);
+    assert.equal(result.status, 2, result.stdout);
+    assert.match(result.stderr, /can't be read/);
+  }
+  assert.deepEqual(requests(), []);
 });
 
 test("CHK-D12: refused, nothing written: no suiteCommand (how to set one is said), a branch the director doesn't know or didn't deliver, settings it can't read, an unknown project", () => {

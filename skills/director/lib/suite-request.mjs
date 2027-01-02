@@ -7,19 +7,20 @@
 import { wasDelivered } from "./delivered.mjs";
 import { taskOfBranch } from "./follow.mjs";
 import { isRetired } from "./retire.mjs";
-import { FULL_CHECK_FIRST, isSame, nextEntry, testedPart, whyWaits } from "./suite.mjs";
+import { FULL_CHECK_FIRST, isPutOff, isSame, nextEntry, testedPart, whyWaits } from "./suite.mjs";
 
 /** How the requests' names start, in the director's folder: one file each, so that none replaces another. An .nbs- name: never committed. */
 export const SUITE_REQUEST = ".nbs-suite-request-";
 export const suiteRequestName = (date, pid) => `${SUITE_REQUEST}${date.getTime()}-${pid}`;
 export const suiteRequestText = (request) => `${JSON.stringify(request)}\n`;
 
-/** A request from its file's text, or null. */
-export const parseSuiteRequest = (text) => {
+/** A request from its file's text, its time as toISOString writes it, since times are compared as text; or null, for one later than `now` too. */
+export const parseSuiteRequest = (text, now) => {
   try {
     const { at, branch } = JSON.parse(text);
-    if (typeof at !== "string" || Number.isNaN(Date.parse(at)) || !["string", "undefined"].includes(typeof branch)) return null;
-    return { at, ...(branch === undefined ? {} : { branch }) };
+    // NaN is not below now either.
+    if (typeof at !== "string" || !(Date.parse(at) <= now.getTime()) || !["string", "undefined"].includes(typeof branch)) return null;
+    return { at: new Date(at).toISOString(), ...(branch === undefined ? {} : { branch }) };
   } catch {
     return null;
   }
@@ -32,7 +33,7 @@ export const requestTarget = ({ branch }) => branch ?? "every stack";
 const comesBack = (task, merged) => wasDelivered(task) && !isRetired(task) && !merged.has(task.id) && ["running", "waiting"].includes(task.state);
 
 /** Why a branch that is in no stack can't be run, or undefined when it is waited for. */
-export const whyGone = (branch, { tasks, merged }) => {
+const whyGone = (branch, { tasks, merged }) => {
   const task = taskOfBranch(tasks, branch);
   if (task === undefined) return `${branch}: no task has this branch`;
   if (isRetired(task) || merged.has(task.id)) return `${branch} is merged`;
@@ -60,7 +61,7 @@ const askedOf = (stack, request, view) => {
   return { entry: { ...memberOf(top), covers: tested.map(memberOf), ...(waits === undefined ? {} : { waits }), asked: request.at } };
 };
 
-/** The stacks a request is for, each up to the branch asked for, and the delivered branches it waits for in no stack. */
+/** The stacks a request is for, each up to the branch asked for, and the branches it is for in no stack. */
 const scopeOf = ({ branch }, { stacks, tasks, merged }) => {
   if (branch === undefined) return { stacks, awaited: Object.values(tasks).filter((task) => comesBack(task, merged)).map((task) => task.branch) };
   // Under two tops, the same stack up to it.
@@ -70,13 +71,14 @@ const scopeOf = ({ branch }, { stacks, tasks, merged }) => {
 
 /**
  * CHK-D12: what each request still asks for, on the stacks as readSuiteView gives them: { request, entries, awaited, isOver,
- * why }: its queue entries; the branches whose task works on them again; whether nothing is left, and why then.
+ * why, isGone? }: its queue entries; the branches whose task works on them again; whether nothing is left, and why then;
+ * `isGone`: whether that is because the branch asked for can't be run.
  */
 export const askedSuites = (view, requests) =>
   requests.map((request) => {
     const scope = scopeOf(request, view);
     const gone = request.branch === undefined || scope.awaited.length === 0 ? undefined : whyGone(request.branch, view);
-    if (gone !== undefined) return { request, entries: [], awaited: [], isOver: true, why: gone };
+    if (gone !== undefined) return { request, entries: [], awaited: [], isOver: true, why: gone, isGone: true };
     const answers = scope.stacks.map((stack) => askedOf(stack, request, view));
     const entries = answers.flatMap(({ entry }) => entry ?? []);
     const isOver = entries.length === 0 && scope.awaited.length === 0;
@@ -96,13 +98,13 @@ export const withAsked = (wanted, asked) => [...asked, ...wanted.filter((one) =>
 
 /**
  * CHK-D12: what the requests call for before any new item: { run }, the entry to run; { checkFirst }, the ids of the stacks whose
- * full check comes before; or null, nothing that can be done now.
+ * full check comes before, unless it is put off; or null, nothing that can be done now.
  */
 export const askedNext = (entries, now) => {
   if (entries.some((entry) => entry.run !== undefined)) return null;
   const asked = entries.filter((entry) => entry.asked !== undefined);
   const run = nextEntry(asked, { now });
   if (run !== undefined) return { run };
-  const checkFirst = asked.filter(({ waits }) => waits === FULL_CHECK_FIRST).flatMap(({ covers }) => covers.map(({ id }) => id));
+  const checkFirst = asked.filter(({ waits, notBefore }) => waits === FULL_CHECK_FIRST && !isPutOff(notBefore, now)).flatMap(({ covers }) => covers.map(({ id }) => id));
   return checkFirst.length > 0 ? { checkFirst } : null;
 };

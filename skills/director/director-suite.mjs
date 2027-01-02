@@ -4,7 +4,7 @@
 // nothing written.
 // Exit: 0, its last line `big tests asked` (or `big tests planned`, or `big tests: nothing to run`, nothing written then),
 // which nbs director suite looks for; 2 when it is refused (usage, no project, settings it can't read, no suiteCommand, a
-// branch that can't be asked for).
+// branch that can't be asked for, a checkout git can't read).
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { readIfPresent, writeWhole } from "./lib/files.mjs";
 import { escapeControl } from "./lib/full-check.mjs";
 import { parseSettings } from "./lib/settings.mjs";
 import { readSuiteView } from "./lib/stack-read.mjs";
-import { askedSuites, suiteRequestName, suiteRequestText, whyGone } from "./lib/suite-request.mjs";
+import { askedSuites, suiteRequestName, suiteRequestText } from "./lib/suite-request.mjs";
 
 const USAGE = "usage: nbs-director suite <project> [<branch>] [--dry-run]";
 
@@ -47,12 +47,12 @@ const main = (args) => {
   if (!read.ok) return refuse(`${path}: ${read.error}`);
   const { settings } = read;
   if (settings.suiteCommand === null) return refuse(`the project names no big tests: set "suiteCommand": "<the shell command that runs them>" in ${path}`);
-  const view = readSuiteView({ folder, tasks: join(folder, "tasks"), checkout: join(homedir(), project) }, settings);
-  const isStacked = view.stacks.flat().some((id) => view.tasks[id].branch === branch);
-  const gone = branch === undefined || isStacked ? undefined : whyGone(branch, view);
-  if (gone !== undefined) return refuse(gone);
+  const checkout = join(homedir(), project);
+  const view = readSuiteView({ folder, tasks: join(folder, "tasks"), checkout }, settings);
+  if (view === null) return refuse(`the mailbox's branches can't be read in ${checkout}`);
   const request = { at: new Date().toISOString(), ...(branch === undefined ? {} : { branch }) };
-  const [{ entries, awaited, isOver, why }] = askedSuites(view, [request]);
+  const [{ entries, awaited, isOver, isGone, why }] = askedSuites(view, [request]);
+  if (isGone) return refuse(why);
   if (isOver) {
     console.log(`${why}\nbig tests: nothing to run`);
     return 0;

@@ -49,7 +49,7 @@ import { isBlockedByCheck, nextRecheck, recheckEnded, recheckedNote } from "./li
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
-import { nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
+import { FULL_CHECK_FIRST, nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, suiteFaults, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
 import { askedEntries, askedNext, askedSuites, parseSuiteRequest, requestTarget, SUITE_REQUEST, withAsked } from "./lib/suite-request.mjs";
 import { isCorrectionOf, isSuiteCorrection, nextOnFault, suiteCorrectionName, suiteCorrectionsMade, suiteCorrectionText } from "./lib/suite-correction.mjs";
 import { isSuiteRunAlive, readSuiteRunEnd, startSuiteRun, stopSuiteRun, SUITE_ANSWER } from "./lib/suite-run.mjs";
@@ -1971,7 +1971,7 @@ const readSuiteRequests = (paths) =>
     .sort()
     .map((name) => {
       try {
-        return { name, request: parseSuiteRequest(readFileSync(join(paths.folder, name), "utf8")) };
+        return { name, request: parseSuiteRequest(readFileSync(join(paths.folder, name), "utf8"), new Date()) };
       } catch {
         return { name, request: null };
       }
@@ -2006,10 +2006,13 @@ const makeSuitesFolder = (paths, { suiteCommand }) => {
 const queueSuites = (paths, settings, dryRun) => {
   const before = readQueue(paths);
   const requests = readSuiteRequests(paths);
-  const whyRefused = settings.suiteCommand === null ? "suiteCommand is not set" : "it can't be read";
-  const isRefused = ({ request }) => settings.suiteCommand === null || request === null;
-  endSuiteRequests(paths, requests.filter(isRefused).map((one) => ({ ...one, why: whyRefused })), dryRun);
-  const open = requests.filter((one) => !isRefused(one));
+  const refusalOf = (request) => {
+    if (settings.suiteCommand === null) return "suiteCommand is not set";
+    return request === null ? "it can't be read, or its time is still to come" : undefined;
+  };
+  const refused = requests.map((one) => ({ ...one, why: refusalOf(one.request) })).filter(({ why }) => why !== undefined);
+  endSuiteRequests(paths, refused, dryRun);
+  const open = requests.filter(({ request }) => refusalOf(request) === undefined);
   if (settings.suiteCommand === null && before.length === 0) {
     if (!dryRun && existsSync(join(paths.folder, SUITE_QUEUE))) {
       rmSync(join(paths.folder, SUITE_QUEUE), { force: true });
@@ -2018,6 +2021,11 @@ const queueSuites = (paths, settings, dryRun) => {
     return [];
   }
   const view = readSuiteView(paths, settings);
+  // Left as they are: no branch read isn't no branch left to run.
+  if (view === null) {
+    console.log("the big tests wait: the mailbox's branches can't be read");
+    return [];
+  }
   const { tasks, records, suiteVerdictOf } = view;
   const answers = askedSuites(view, open.map(({ request }) => request));
   endSuiteRequests(paths, answers.flatMap(({ isOver, why }, index) => (isOver ? { ...open[index], why } : [])), dryRun);
@@ -2102,6 +2110,15 @@ const startSuite = (paths, settings, entries, { running, ids, dryRun }) => {
   return true;
 };
 
+/** CHK-D12: the entries asked for whose stack's full check could not be run or judged: put off, as a run that judged nothing, so that no item waits for them. */
+const putOffUnchecked = (paths, entries) => {
+  const notBefore = new Date(Date.now() + RETRY_MS).toISOString();
+  const reason = "the full check of their stack could not be run or judged";
+  const isUnchecked = ({ asked, waits }) => asked !== undefined && waits === FULL_CHECK_FIRST;
+  for (const { id } of entries.filter(isUnchecked)) console.log(`${id}: the big tests asked for are put off until ${notBefore}: ${reason}`);
+  tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries.map((entry) => (isUnchecked(entry) ? { ...entry, notBefore, reason } : entry))));
+};
+
 /**
  * CHK-D12: what was asked for, before any new item: its run started, or the full check its stack needs first. Returns whether the
  * step was used, or nothing may start until the running sessions end: the big tests run beside them only with a proof.
@@ -2115,7 +2132,10 @@ const askedStep = (paths, settings, entries, { running, unjudged, dryRun }) => {
     return true;
   }
   if (next.run !== undefined) return startSuite(paths, settings, entries, { running, dryRun });
-  return checkNextStack(paths, settings, { dryRun, ids: next.checkFirst, unjudged });
+  if (checkNextStack(paths, settings, { dryRun, ids: next.checkFirst, unjudged })) return true;
+  // A stop or a pause requested meanwhile is no reason to wait an hour.
+  if (!dryRun && startsHold(paths) === null) putOffUnchecked(paths, entries);
+  return false;
 };
 
 /** CHK-D10: a verdict written on each branch it is for (suiteRecords); whether all were. */
@@ -3416,12 +3436,14 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
   if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
   if (settings && running.length === 0 && recheckStep(paths, settings, dryRun)) return { state: "idle", settings };
-  const suites = settings ? queueSuites(paths, settings, dryRun) : [];
+  const queued = settings ? queueSuites(paths, settings, dryRun) : [];
   // CHK-D11: the loop's own, just written, goes first as any other (FLW-R8), at the next step.
   if (correctionArrived()) return { state: "running", settings };
   // CHK-D8: no branch's full check runs twice in a step: filled by checkNextStack.
   const unjudged = new Set();
-  if (settings && askedStep(paths, settings, suites, { running, unjudged, dryRun })) return { state: running.length ? "running" : "idle", settings };
+  if (settings && askedStep(paths, settings, queued, { running, unjudged, dryRun })) return { state: running.length ? "running" : "idle", settings };
+  // Read again: askedStep may have put an entry off. Not in a dry run, which writes no queue, nor when nothing may run.
+  const suites = dryRun || queued.length === 0 ? queued : readQueue(paths);
   // CHK-D10: beside the sessions, no task waits for them; `idle` still waits until no task can start.
   if (settings?.suiteBeside && settings.suiteWhen !== "idle") startSuite(paths, settings, suites, { running, dryRun });
   // `resumed` held (ROL-R16): no other item goes before the interrupted one.

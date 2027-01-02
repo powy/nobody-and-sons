@@ -7263,6 +7263,41 @@ test("CHK-D12: a request that can't be read, or that comes to a project with no 
   assert.deepEqual([suiteRequestsIn(unread), suitesRan(unread)], [[], []]);
 });
 
+test("CHK-D12: a stack asked for whose full check can't be judged holds no item, beside a session either; the request stays", () => {
+  const home = suiteHome("suite-request-check-75", { roadmap: "- a: First\n  - areas: a\n", modes: ["done", "sleep", "sleep"], settings: { suiteCommand: SUITE_RECORD, suiteWhen: "asked", maxConcurrentTasks: 2, fullCheckCommand: "test ! -f news.txt || exit 75" } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "roadmap.md"), TWO_CHAINS);
+  moveMain(home, "news.txt", "main moved\n");
+  const file = askSuite(home);
+  assert.match(step(home).stdout, /a: the big tests asked for are put off until .*: the full check of their stack could not be run or judged/);
+  assert.equal(taskState(home, "z")?.state, "running");
+  step(home);
+  assert.deepEqual([taskState(home, "y")?.state, suiteRequestsIn(home), suitesRan(home)], ["running", [file], []]);
+  stopAll(home);
+});
+
+test("CHK-D12: a mailbox whose branches can't be read ends no request", () => {
+  const home = suiteHome("suite-request-git", { roadmap: "- a: First\n", settings: { suiteCommand: SUITE_RECORD, suiteWhen: "asked" } });
+  buildAll(home, ["a"]);
+  const file = askSuite(home);
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(home, "bin", "git"), `#!/bin/sh\nif [ -f "$HOME/git.broken" ] && [ "$1" = for-each-ref ]; then case "$*" in *refs/remotes/origin/*) exit 128 ;; esac; fi\nexec ${real} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(home, "git.broken"), "");
+  assert.match(step(home).stdout, /the mailbox's branches can't be read/);
+  assert.deepEqual([suiteRequestsIn(home), suitesRan(home)], [[file], []]);
+  rmSync(join(home, "git.broken"));
+  stepUntil(home, () => suiteRequestsIn(home).length === 0, "the request never ended");
+  assert.deepEqual(suiteStarts(home), [mailboxTip(home, "feat/a")]);
+});
+
+test("CHK-D12: big tests asked for that can't be started are tried once in a step", () => {
+  const home = suiteHome("suite-request-unstarted", { roadmap: "- a: First\n", settings: { suiteCommand: SUITE_RECORD } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(home, "tmpdir"), "a file, not a folder\n");
+  askSuite(home);
+  assert.equal(step(home).stdout.match(/could not be judged, tried again after/g)?.length, 1);
+});
+
 test("CHK-D10: big tests that pass at their second run are a pass, said flaky", () => {
   const home = suiteHome("suite-flaky", { roadmap: "- a: First\n", settings: { suiteCommand: `${SUITE_RECORD}; [ -f "$HOME/tried" ] || { touch "$HOME/tried" untracked.txt; exit 1; }; test ! -f untracked.txt` } });
   buildAll(home, ["a"]);

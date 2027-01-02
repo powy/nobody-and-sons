@@ -79,10 +79,12 @@ test("CHK-D12: a branch whose task works on it again (in no stack) is waited for
   const known = { ...tasks, b: done("b", { state: "running" }) };
   const working = asked({ stacks: [["a"]], known }, only("b"));
   assert.deepEqual([runs(working), isOver(working)], [[], [false]]);
+  assert.equal("isGone" in working[0], false);
   for (const [given, why] of [[{ stacks: [["c"]], merged: ["b"] }, /merged/], [{ known: { a: tasks.a }, stacks: [["a"]] }, /no task/], [{ stacks: [["a"]], known: { ...tasks, b: done("b", { state: "blocked" }) } }, /blocked/]]) {
     const gone = asked(given, only("b"));
     assert.deepEqual([runs(gone), isOver(gone)], [[], [true]]);
     assert.match(gone[0].why, why);
+    assert.equal(gone[0].isGone, true);
   }
 });
 
@@ -142,6 +144,16 @@ test("CHK-D12: what the requests call for now: a run, else the full check of the
   }
 });
 
+test("CHK-D12: a full check that could not be judged puts the request off for its hour, or until that check has passed", () => {
+  const held = entry("a", { waits: FULL_FIRST, notBefore: iso(65), reason: "its full check could not be judged" });
+  assert.equal(askedNext([held], at(11)), null);
+  assert.deepEqual(askedNext([held], at(66)), { checkFirst: ["a"] });
+  const next = (waits, minute = 3) => queueAfter([held], [{ ...member("a"), covers: [member("a")], asked: iso(minute), ...(waits === undefined ? {} : { waits }) }], at(11))[0].notBefore;
+  assert.equal(next(FULL_FIRST), iso(65));
+  assert.equal(next(undefined), undefined);
+  assert.equal(next(FULL_FIRST, 10), undefined, "asked again since");
+});
+
 test("CHK-D12: the status says which entry was asked for, waiting or running", () => {
   const { running, waiting } = suiteStatus({ when: "asked", entries: [entry("a", { run: { number: 1, startedAt: iso(11) } }), entry("b"), entry("c", { asked: undefined })], failed: [] });
   assert.equal(running.asked, iso(10));
@@ -153,6 +165,8 @@ test("CHK-D12: a request's file: a name of its own, never committed; read back a
   assert.ok(SUITE_REQUEST.startsWith(".nbs-"));
   assert.ok(suiteRequestName(at(1), 7).startsWith(SUITE_REQUEST));
   assert.notEqual(suiteRequestName(at(1), 7), suiteRequestName(at(1), 8));
-  for (const request of [every, only("b")]) assert.deepEqual(parseSuiteRequest(suiteRequestText(request)), request);
-  for (const text of ["", "feat/b", "null", "[]", '{"at":"soon"}', '{"branch":"feat/b"}', JSON.stringify({ at: iso(1), branch: 3 })]) assert.equal(parseSuiteRequest(text), null, text);
+  for (const request of [every, only("b")]) assert.deepEqual(parseSuiteRequest(suiteRequestText(request), at(30)), request);
+  for (const text of ["", "feat/b", "null", "[]", '{"at":"soon"}', '{"branch":"feat/b"}', JSON.stringify({ at: iso(1), branch: 3 })]) assert.equal(parseSuiteRequest(text, at(30)), null, text);
+  for (const same of ["2027-01-02T12:10:00+02:00", "Sat, 02 Jan 2027 10:10:00 GMT"]) assert.deepEqual(parseSuiteRequest(JSON.stringify({ at: same }), at(30)), { at: iso(10) }, same);
+  assert.equal(parseSuiteRequest(suiteRequestText({ at: iso(31) }), at(30)), null, "its time is still to come");
 });
