@@ -3560,6 +3560,49 @@ test("FLW-R11, DSK-Q7: a correction whose impacts can't be written isn't ended b
   }
 });
 
+test("FLW-R11, FLW-R12: an impact session's refused result stays failed when the loop dies before its end is written", () => {
+  const { home } = correctedStack("impact-refused-rejudged", { impactModes: ["change"] });
+  step(home);
+  waitFor(() => existsSync(join(folder(home), "tasks", "b.impact.outcome.json")), "the impact session's answer");
+  const { pid } = taskState(home, "b").impact;
+  waitFor(() => !existsSync(`/proc/${pid}`), "the end of the impact session");
+  const settingsPath = join(folder(home), "settings.json");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), fullCheckCommand: "false" }));
+  const tip = mailboxTip(home, "feat/b");
+  const propagated = () => taskState(home, "a").corrections[0].propagated.map((entry) => [entry.task, entry.result]);
+  const blocker = join(folder(home), "tasks", "b.json.tmp");
+  mkdirSync(blocker);
+  run(home, "--once", "shop");
+  rmSync(blocker, { recursive: true });
+  assert.equal(taskState(home, "b").impact?.state, "running");
+  assert.deepEqual(propagated(), [["b", "failed"]]);
+  step(home);
+  assert.equal(taskState(home, "b").impacts.at(-1).result, "failed");
+  assert.deepEqual(propagated(), [["b", "failed"]]);
+  assert.equal(mailboxTip(home, "feat/b"), tip);
+});
+
+test("FLW-R12: an impact session's result is on its correction before the impact ends: a loop that dies in between loses no line of the report", () => {
+  const { home } = correctedStack("impact-propagated-first");
+  step(home);
+  waitFor(() => existsSync(join(folder(home), "tasks", "b.impact.outcome.json")), "the impact session's answer");
+  const { pid } = taskState(home, "b").impact;
+  waitFor(() => !existsSync(`/proc/${pid}`), "the end of the impact session");
+  const propagated = () => taskState(home, "a").corrections[0].propagated?.map((entry) => [entry.task, entry.result]);
+  // A folder in the place of its temporary file: that one task file can't be written.
+  for (const [unwritable, said] of [["a", undefined], ["b", [["b", "unchanged"]]]]) {
+    const blocker = join(folder(home), "tasks", `${unwritable}.json.tmp`);
+    mkdirSync(blocker);
+    run(home, "--once", "shop");
+    rmSync(blocker, { recursive: true });
+    assert.equal(taskState(home, "b").impact?.state, "running", `${unwritable}'s file can't be written: not ended`);
+    assert.deepEqual(propagated(), said);
+  }
+  step(home);
+  assert.equal(taskState(home, "b").impact, undefined);
+  assert.deepEqual(propagated(), [["b", "unchanged"]], "said once");
+});
+
 test("FLW-R11: an impact session that moved a local branch: its change not pushed, the branch put back, said and recorded", () => {
   const { home } = correctedStack("impact-moves", { impactModes: ["change-moves", "unchanged"] });
   git(shop(home), "branch", "side", "origin/main");

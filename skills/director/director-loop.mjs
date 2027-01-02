@@ -2299,16 +2299,21 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full", delivered.recordExtras) : {};
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   const ended = impactEnded({ ...task, ...pushed }, { now, result: result.result, summary: result.reason ?? "", question: result.question, pushed: delivered.tip });
+  const setAnswerAside = () => existsSync(answerPath) && renameSync(answerPath, `${answerPath}.${stamp(now)}`);
+  // Refused, its folder goes back before the result is written: judged again after a loop that dies in between, it would be at its
+  // branch's tip, so "unchanged". Without its answer it has failed, or is due again when its log ends on the quota's refusal.
+  if (delivered.problem) setAnswerAside();
   const putSessionBack = () => putFolderBack(paths, `${task.id}: its impact session`, impact, changed);
   // Pushed: its folder goes back only once all is written, as after an upkeep.
   if (!delivered.tip) putSessionBack();
-  writeTask(paths.tasks, ended);
-  // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota).
+  // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota): before the
+  // impact's own end, so that a loop that dies in between judges the session again and loses no line of the report.
   if (ended.impact === undefined) {
     for (const corrected of withPropagation(readTasks(paths.tasks), impact.corrections, { task: task.id, result: result.result, summary: result.reason ?? "", question: result.question, tip: delivered.tip })) writeTask(paths.tasks, corrected);
   }
+  writeTask(paths.tasks, ended);
   if (delivered.tip) putSessionBack();
-  if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
+  setAnswerAside();
   commitFolder(paths.folder, `director: ${task.id} impact ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   if (delivered.tip) console.log(`${task.id}: the impact session changed ${task.branch}: checked and pushed`);
   else console.log(`${task.id}: its impact session ended (${result.result}: ${result.reason})${ended.impact ? ": tried again later" : ""}`);
