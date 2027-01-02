@@ -190,6 +190,35 @@ test("DIR-R16: with several builders asked, the check has its own Compose projec
   assert.deepEqual(readRuns(folder).map((one) => one.result).sort(), ["fail", "fail", "pass"]);
 });
 
+test("CHK-D13: on a task's branch of documents only, the light check is run and recorded; the full one on code, or when the base isn't known", () => {
+  const commands = { checkCommand: "echo light ran", fullCheckCommand: "echo full ran" };
+  const { home, shop, passes } = makeHome("documents", commands);
+  git(shop, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const commitFile = (file) => {
+    mkdirSync(join(shop, file, ".."), { recursive: true });
+    writeFileSync(join(shop, file), "x\n");
+    git(shop, "add", ".");
+    git(shop, "commit", "-qm", `docs: ${file}`);
+  };
+  /** Which check ran, and was recorded, at HEAD. */
+  const ran = () => {
+    const result = run(home, shop);
+    assert.equal(result.status, 0, result.stderr);
+    const commit = git(shop, "rev-parse", "HEAD");
+    const pass = readFileSync(join(passes, `${commit}.json`), "utf8");
+    const [light, full] = [commands.checkCommand, commands.fullCheckCommand].map((command) => reusablePassTime(pass, { commit, command, now: new Date() }) !== null);
+    assert.deepEqual([/^light ran$/m.test(result.stdout), /^full ran$/m.test(result.stdout)], [light, full]);
+    return light ? "light" : "full";
+  };
+  commitFile("docs/guide.html");
+  assert.equal(ran(), "full", "no task file: the base isn't known");
+  mkdirSync(join(home, "director", "shop", "tasks"));
+  writeFileSync(join(home, "director", "shop", "tasks", "a.json"), JSON.stringify({ id: "a", base: "main" }));
+  assert.equal(ran(), "light");
+  commitFile("src/cart.js");
+  assert.equal(ran(), "full");
+});
+
 test("DIR-R16: a full check killed before its end is no run beside the next ones", async () => {
   const { home, shop } = makeHome("killed", { maxConcurrentTasks: 2, fullCheckCommand: "exit 1" });
   const folder = join(home, "director", "shop");

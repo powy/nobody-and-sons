@@ -20,6 +20,8 @@ test("FLW-D15: only a full pass that names the tip lets a resolution go", () => 
   assert.match(recordProblem(tip, { ...pass, result: "fail" }) ?? "", /check failed/);
   assert.match(recordProblem(tip, { ...pass, level: "light" }) ?? "", /no full check/);
   assert.match(recordProblem(tip, { ...pass, kind: "none" }) ?? "", /no full check/);
+  // CHK-D13: documents only, no full check is needed.
+  assert.equal(recordProblem(tip, { ...pass, level: "documents" }), null);
 });
 
 test("FLW-D15: the line said names the branch, the tip and the files, on one line, whatever a file is called", () => {

@@ -39,6 +39,14 @@ test("CHK-R6: a light pass for the tip (a refresh) is not ready, said so; a reco
   assert.match(text, /feat\/a.*light check only.*not ready until the full check passes/);
 });
 
+test("CHK-D13: a branch of documents only is ready at its tip, and the report says that it needed no full check", () => {
+  const record = { sha: A, result: "pass", level: "documents", kind: "npm run lint", at: "", log: "" };
+  const entries = readiness({ records: new Map([["feat/a", record], ["feat/b", record]]), tips: new Map([["feat/a", A], ["feat/b", B]]) });
+  assert.deepEqual(entries.map((entry) => entry.state), ["ready", "older"]);
+  const text = reportText({ project: "shop", now: "2026-12-09T11:00:00Z", copyAt: "2026-12-09T10:05:00Z", usage: null, entries, progress: { blocked: [], toConfirm: [] }, pushes: [], notes: [], waiting: [], settle: [] });
+  assert.match(text, /feat\/a.*claimed ready, unverified \(documents only, no full check needed; npm run lint passed on/);
+});
+
 test("REV-R3: a pass recorded with kind none (no check command) is \"no checks run\": never ready, said so in the report", () => {
   const entries = readiness({ records: new Map([["feat/n", { sha: A, result: "pass", kind: "none", at: "", log: "" }]]), tips: new Map([["feat/n", A]]) });
   assert.equal(entries[0].state, "noChecks");

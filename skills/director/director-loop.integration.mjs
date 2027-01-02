@@ -153,6 +153,8 @@ for agent in $agents; do
 done
 # REV-R6: a slice that also updates its spec's Status header, as a feature's first slice does.
 [ "$mode" != done-slice ] || { sed -i 's/^Status: .*/Status: slices in progress/' docs/specs/PAY-payments.md; mode=done; }
+# CHK-D13: code moved among the documents.
+[ "$mode" != done-moves ] || { mkdir -p docs; git mv cart.js docs/cart.js; mode=done; }
 # CUT-R6: <mode>-general also calls the general review's command, answered with an error; done-notrun's review document
 # says that it was not run.
 case "$mode" in *-general) mode=\${mode%-general}
@@ -271,7 +273,8 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   writeFileSync(join(folder, "goals.md"), "# Goals\n");
   writeFileSync(join(folder, "roadmap.md"), roadmap);
   // FLW-D25: no short upkeep session unless a test asks for it: the other tests are about the long one.
-  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", upkeepSmallFiles: 0, ...settings }));
+  // CHK-D13: no documents-only branch either: the stub's work is a .txt file, which the default list takes for a document.
+  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", upkeepSmallFiles: 0, documentPaths: [], ...settings }));
   if (proven > 1) writeProof(home, proven, settings.fullCheckCommand);
   git(folder, "init", "-q", "-b", "main");
   git(folder, "config", "user.name", "director");
@@ -2318,7 +2321,7 @@ test("CHK-D8: a stack whose check its environment stops (75) at every step leave
 test("CHK-R3, CHK-D8: without a full check command, an item on a refreshed branch says the hold, not a check that can't run", () => {
   const home = makeHome("stack-no-command", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true" } });
   buildAll(home, ["a"]);
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true" }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true", documentPaths: [] }));
   moveMain(home, "news.txt", "main moved\n");
   const result = step(home);
   assert.match(result.stdout, /nothing starts: fullCheckCommand is not set/);
@@ -2431,7 +2434,7 @@ test("CHK-D8: a refreshed stack's full check past the time limit fails that tip,
   const command = '[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; sleep 50 & echo $! > "$HOME/sleeper.pid"; wait';
   const home = makeHome("stack-timeout", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: "true" } });
   buildAll(home, ["a"]);
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true", fullCheckCommand: command, taskHours: 0.001 }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true", fullCheckCommand: command, taskHours: 0.001, documentPaths: [] }));
   moveMain(home, "news.txt", "main moved\n");
   const result = step(home);
   assert.match(result.stdout, /a: its full check failed: the full check failed \(timed out\)/);
@@ -7515,6 +7518,151 @@ test("CHK-D10: what the big tests leave running when they end by themselves is e
   settleSuite(home);
   assert.ok(hasEnded(home, "left.pid"));
   assert.match(suiteRecordOf(home, "a").note, /^suite: passed at its second run: flaky/);
+});
+
+// CHK-D13: a branch that changes only documents gets the light check, never the full one nor the big tests.
+const NOT_NEEDED = "full check: not needed, documents only";
+/** The default list: the stub's work (work-<id>.txt, its report under docs/) is documents only. */
+const ALL_DOCUMENTS = { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD, documentPaths: undefined };
+/** b's work alone is documents: a's, and any other's, is code. */
+const ONLY_B = { ...ALL_DOCUMENTS, documentPaths: ["docs/**", "work-b.txt"] };
+const clearChecks = (home) => writeFileSync(join(home, "checks.ran"), "");
+
+test("CHK-D13: with nothing to set, a branch of documents is delivered on the light check, in a clean copy, and refreshed on it alone; the next item stacks on it at once", () => {
+  const home = makeHome("documents", { roadmap: STACK_OF_TWO, settings: { ...ALL_DOCUMENTS, checkCommand: `test ! -e leftover.txt && ${LIGHT_RECORD}` } });
+  buildAll(home, ["a"]);
+  assert.deepEqual(checksRan(home), [`light ${mailboxTip(home, "feat/a")}`]);
+  assert.deepEqual(verdictOf(home, "a"), ["documents", "pass", NOT_NEEDED]);
+  moveMain(home, "news.js", "main moved\n");
+  clearChecks(home);
+  step(home);
+  assert.deepEqual(checksRan(home), [`light ${mailboxTip(home, "feat/a")}`], "main's own change is not the branch's");
+  assert.deepEqual(verdictOf(home, "a"), ["documents", "pass", NOT_NEEDED]);
+  assert.equal(directorStatus(home).fullChecks, undefined, "it lacks nothing");
+  assert.equal(taskState(home, "b").state, "running");
+  settle(home, "b");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), []);
+});
+
+test("CHK-D13: one path that is no document, a list of the project's that leaves the work out, or no light check: the full check, as before", () => {
+  for (const [name, settings] of [["documents-code", { documentPaths: ["docs/**"] }], ["documents-off", { documentPaths: [] }], ["documents-nolight", { checkCommand: undefined }]]) {
+    const home = makeHome(name, { roadmap: "- a: First\n", settings: { ...ALL_DOCUMENTS, ...settings } });
+    buildAll(home, ["a"]);
+    assert.deepEqual(checksRan(home), [`full ${mailboxTip(home, "feat/a")}`], name);
+    assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined], name);
+  }
+});
+
+test("CHK-D13: code renamed into docs/ is a change of code: its old path counts", () => {
+  const home = makeHome("documents-rename", { roadmap: "- a: First\n", modes: ["done-moves"], settings: ALL_DOCUMENTS });
+  moveMain(home, "cart.js", "export const cart = [];\n");
+  buildAll(home, ["a"]);
+  assert.deepEqual(checksRan(home), [`full ${mailboxTip(home, "feat/a")}`]);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+});
+
+test("CHK-R7, CHK-D13: documents that an impact session turns into code get the full check: each tip is judged by itself", () => {
+  // impact-b.txt, the stub's change, is not in this list.
+  const { home } = correctedStack("documents-turned", { impactModes: ["change"], settings: ONLY_B });
+  step(home);
+  settleImpact(home, "b");
+  assert.ok(checksRan(home).includes(`full ${mailboxTip(home, "feat/b")}`));
+  assert.deepEqual(verdictOf(home, "b"), ["full", "pass", undefined]);
+});
+
+test("CHK-D13: documents above code: no run of their own; after main moves, the code's full check alone, which an item on the documents waits for", () => {
+  const home = makeHome("documents-above", { roadmap: `${STACK_OF_TWO}- c: Third\n  - after: b\n`, settings: ONLY_B });
+  buildAll(home, ["a", "b"]);
+  assert.deepEqual(fullChecksRan(home), [`full ${mailboxTip(home, "feat/a")}`], "the documents' delivery adds none");
+  moveMain(home, "news.js", "main moved\n");
+  clearChecks(home);
+  step(home);
+  const [aTip, bTip] = ["feat/a", "feat/b"].map((branch) => mailboxTip(home, branch));
+  assert.deepEqual(checksRan(home), [`light ${aTip}`, `light ${bTip}`, `full ${aTip}`]);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+  assert.deepEqual(verdictOf(home, "b"), ["documents", "pass", NOT_NEEDED]);
+  assert.equal(taskState(home, "c"), undefined, "not before the code below is checked");
+  step(home);
+  assert.equal(taskState(home, "c").state, "running");
+  assert.equal(fullChecksRan(home).length, 1);
+  settle(home, "c");
+});
+
+test("CHK-D13: code below the documents that fails its full check: nothing stacks on them, and the status names the code's branch alone", () => {
+  const home = makeHome("documents-failing", { roadmap: `${STACK_OF_TWO}- c: Third\n  - after: b\n`, settings: { ...ONLY_B, fullCheckCommand: `${FULL_RECORD}; ! [ -e news.js ]`, fullCheckRuns: 1 } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.js", "main moved\n");
+  step(home);
+  step(home);
+  assert.equal(taskState(home, "c"), undefined);
+  assert.deepEqual(directorStatus(home).fullChecks.map(({ branch, check }) => [branch, check]), [["feat/a", "failed"]]);
+  assert.deepEqual(verdictOf(home, "b"), ["documents", "pass", NOT_NEEDED]);
+});
+
+test("CHK-D13, ROL-R7: documents that fail the light check are not delivered; checked again with it alone once their base moved", () => {
+  const home = blockedByCheck("documents-recheck", { settings: { ...ALL_DOCUMENTS, checkCommand: `${LIGHT_RECORD}; [ -e fixed.js ]` }, fullCheckCommand: FULL_RECORD });
+  assert.equal(mailboxBranches(home).includes("feat/a"), false);
+  moveMain(home, "fixed.js", "fixed\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+  const [level, result, note] = verdictOf(home, "a");
+  assert.deepEqual([level, result], ["documents", "pass"]);
+  assert.ok(note.startsWith(`${NOT_NEEDED}; light check: passed, rechecked after its base moved`), note);
+  assert.deepEqual(fullChecksRan(home), []);
+});
+
+test("CHK-D6, CHK-D13: on documents only, the session's helper runs the light check, and the loop reuses its pass", () => {
+  const home = reuseHome("documents-reuse", { settings: ALL_DOCUMENTS });
+  buildAll(home, ["a"]);
+  assert.deepEqual(checksRan(home), [`light ${mailboxTip(home, "feat/a")}`], "once, the session's");
+  const [level, , note] = verdictOf(home, "a");
+  assert.equal(level, "documents");
+  assert.ok(note.startsWith(`${NOT_NEEDED}; light check: reused the pass of `), note);
+});
+
+test("CHK-R7, CHK-D9, CHK-D13: an upkeep session's result on documents gets the light check alone, long or short, and its prompt asks for no full one", () => {
+  for (const [name, settings] of [["documents-upkeep", {}], ["documents-upkeep-short", { upkeepSmallFiles: undefined }]]) {
+    const { home } = startedUpkeep(name, "resolve", clearChecks, { ...ALL_DOCUMENTS, ...settings });
+    assert.equal(upkeepCalls(home)[0].includes("full $(git"), false, name);
+    settleUpkeep(home, "a");
+    step(home);
+    assert.deepEqual(checksRan(home), [`light ${mailboxTip(home, "feat/a")}`], name);
+    assert.deepEqual(verdictOf(home, "a"), ["documents", "pass", NOT_NEEDED], name);
+  }
+});
+
+test("CHK-R7, CHK-D13: an impact session's change to documents gets the light check alone", () => {
+  // The stub's change is impact-b.txt: a document of the default list.
+  const { home } = correctedStack("documents-impact", { impactModes: ["change"], settings: ALL_DOCUMENTS });
+  step(home);
+  assert.equal(impactCalls(home)[0].includes("full $(git"), false);
+  clearChecks(home);
+  settleImpact(home, "b");
+  assert.equal(taskState(home, "b").impacts.at(-1).result, "changed");
+  assert.deepEqual(verdictOf(home, "b"), ["documents", "pass", NOT_NEEDED]);
+  assert.ok(checksRan(home).includes(`light ${mailboxTip(home, "feat/b")}`));
+  assert.deepEqual(fullChecksRan(home), []);
+});
+
+test("CHK-D10, CHK-D13: the big tests are never run on documents only, whose record says so; above code, they run on the code", () => {
+  const notNeeded = (home, name) => {
+    const { sha, state, note } = suiteRecordOf(home, name);
+    assert.deepEqual([sha, state, note], [mailboxTip(home, `feat/${name}`), "passed", "suite: not needed, documents only"], name);
+  };
+  const alone = suiteHome("documents-suite", { settings: { ...ALL_DOCUMENTS, suiteCommand: SUITE_RECORD } });
+  buildAll(alone, ["a", "b"]);
+  step(alone);
+  for (const name of ["a", "b"]) notNeeded(alone, name);
+  assert.deepEqual([suitesRan(alone), directorStatus(alone).suite], [[], { when: "stack", waiting: [] }]);
+  assert.equal(git(folder(alone), "status", "--porcelain"), "", "the new records committed");
+  const above = suiteHome("documents-suite-above", { settings: { ...ONLY_B, suiteCommand: SUITE_RECORD } });
+  buildAll(above, ["a", "b"]);
+  step(above);
+  settleSuite(above);
+  assert.deepEqual(suiteStarts(above), [mailboxTip(above, "feat/a")]);
+  assert.equal(suiteRecordOf(above, "a").note, "suite: passed");
+  notNeeded(above, "b");
 });
 
 test("CHK-D10, DIR-R16: two builders proven without the big tests, one working and nothing else to start: no run starts beside it", () => {
