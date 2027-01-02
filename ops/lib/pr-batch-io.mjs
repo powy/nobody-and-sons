@@ -1,7 +1,8 @@
 // nbs pr <project> <branch>... (spec docs/specs/PRM-pr-and-meetings.md, PRM-R1, PRM-D15, by: user, 2026-12-08;
 // PRM-D16; docs/specs/SND-send-without-typing.md, SND-R1), run as the user: everything read first (one fresh bundle),
 // every problem of every branch listed, or the whole batch shown and approved once, then each branch sent as in PRM-R1,
-// its PR against its base. Nothing reaches GitHub before the approval.
+// its PR against its base. Nothing reaches GitHub before the approval. The other forms of nbs pr share its steps: the
+// sync first, the sync's lock, the checks (readBatch), and the send with its line in the log.
 import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
