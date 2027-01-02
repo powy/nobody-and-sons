@@ -6560,15 +6560,16 @@ const setUnmergedLimit = (home, unmergedLimit) => {
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), unmergedLimit }));
 };
 
-test("ROL-R20: at the limit no new item starts, and the status and the log say how many wait and the limit; a merge lets the next one start at the next step", () => {
+test("ROL-R20: at the limit no new item starts, and the status and the log say how many wait and the limit; a merge lets the next one start, after the check of the branches it leaves", () => {
   const home = makeHome("limit-hold", { roadmap: APART_THREE, settings: { unmergedLimit: 2 } });
   buildAll(home, ["a", "b"]);
   for (let index = 0; index < 2; index += 1) assert.match(step(home).stdout, /2 branches unmerged \(limit 2\)/);
   assert.equal(taskState(home, "c"), undefined);
   assert.equal(directorStatus(home).waiting, "2 branches unmerged (limit 2)");
   mergeInMailbox(home, "feat/a");
-  assert.match(step(home).stdout, /c: started attempt 1/);
+  assert.match(step(home).stdout, /b: its full check passed/, "CHK-D8: the chain left is checked before the next item starts");
   assert.equal("waiting" in directorStatus(home), false);
+  assert.match(step(home).stdout, /c: started attempt 1/);
   assert.equal(settle(home, "c").state, "done");
 });
 
