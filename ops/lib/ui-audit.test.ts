@@ -1,7 +1,7 @@
 // RMT-R8: the lines of the log of remote acts, what becomes of a refusal, and the page /devices, without a file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ACTS_SHOWN, giveOwnLine, latestActs, parseActs, parseRefusals, REFUSALS_SHOWN, routeForLog } from "./ui-audit.ts";
+import { ACTS_SHOWN, withOwnLine, latestActs, parseActs, parseRefusals, REFUSALS_SHOWN, routeForLog } from "./ui-audit.ts";
 import type { ActLine, OwnLines, RefusalLine } from "./ui-audit.ts";
 import { devicesPage } from "./ui-devices-page.ts";
 import type { DevicesFacts } from "./ui-devices-page.ts";
@@ -50,14 +50,14 @@ test("RMT-R8: a refusal's address is one of a fixed list, or other", () => {
 });
 
 test("RMT-R8: ten refusals a minute at most get a line of their own, whatever the minute", () => {
-  const give = (given: OwnLines, at: number): OwnLines => giveOwnLine(given, at) ?? assert.fail(`no line at ${at}`);
+  const give = (given: OwnLines, at: number): OwnLines => withOwnLine(given, at) ?? assert.fail(`no line at ${at}`);
   const none: OwnLines = [];
   const ten = Array.from({ length: 10 }, (_, index) => index * 1000).reduce(give, none);
-  assert.equal(giveOwnLine(ten, 9500), null);
-  assert.equal(giveOwnLine(ten, 59_999), null);
+  assert.equal(withOwnLine(ten, 9500), null);
+  assert.equal(withOwnLine(ten, 59_999), null);
   const eleventh = give(ten, 60_000);
-  assert.equal(giveOwnLine(eleventh, 60_500), null, "only the first of the ten is a minute old");
-  assert.ok(giveOwnLine(eleventh, 61_000));
+  assert.equal(withOwnLine(eleventh, 60_500), null, "only the first of the ten is a minute old");
+  assert.ok(withOwnLine(eleventh, 61_000));
   assert.equal(none.length, 0, "what was given is left as it was");
 });
 

@@ -226,7 +226,7 @@ const tryTogether = (codes: string[]) =>
     codes.map(
       (code) =>
         new Promise<string>((resolve) => {
-          const source = `const { pairDevice } = await import(${JSON.stringify(new URL("./ui-pairing-io.ts", import.meta.url).href)}); const tried = await pairDevice(${JSON.stringify(folder)}, { code: ${JSON.stringify(code)}, login: ${JSON.stringify(LOGIN)} }, () => new Date()); console.log(tried.ok ? "paired" : tried.why);`;
+          const source = `const { pairDevice } = await import(${JSON.stringify(new URL("./ui-pairing-io.ts", import.meta.url).href)}); const tried = await pairDevice(${JSON.stringify(folder)}, { code: ${JSON.stringify(code)}, login: ${JSON.stringify(LOGIN)} }, () => new Date(), () => ({ ok: true })); console.log(tried.ok ? "paired" : tried.why);`;
           const child = spawn(process.execPath, ["--input-type=module", "-e", source], { stdio: ["ignore", "pipe", "inherit"] });
           let text = "";
           child.stdout.on("data", (chunk) => (text += chunk));
@@ -243,7 +243,7 @@ test("RMT-R5, RMT-R12: tries made at the same time stay within five, and the rig
   const results = await tryTogether(Array(8).fill(wrong));
   assert.equal(results.filter((why) => /wrong/i.test(why)).length, 5, results.join("\n"));
   assert.equal(results.filter((why) => /no code/i.test(why)).length, 3, results.join("\n"));
-  assert.equal((await pairDevice(folder, { code: made.code, login: LOGIN }, clock)).ok, false, "the fifth wrong try ended it");
+  assert.equal((await pairDevice(folder, { code: made.code, login: LOGIN }, clock, () => ({ ok: true }))).ok, false, "the fifth wrong try ended it");
   const next = await makeCode(folder, { name: "phone", rights: "read" }, clock);
   assert.ok(next.ok);
   const paired = await tryTogether(Array(4).fill(next.code));

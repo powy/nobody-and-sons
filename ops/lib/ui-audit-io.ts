@@ -61,9 +61,11 @@ const tailOf = (path: string): string => {
     throw error;
   }
   try {
-    const { size } = fstatSync(descriptor);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) throw new Error("it is not a regular file");
+    const { size } = stat;
     const start = Math.max(0, size - TAIL_BYTES);
-    const text = bytesAt(descriptor, start, size - start || 1).toString("utf8");
+    const text = bytesAt(descriptor, start, size - start).toString("utf8");
     return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
   } finally {
     closeSync(descriptor);
@@ -83,7 +85,7 @@ export const appendRefusal = (folder: string, line: RefusalLine): { ok: true } |
   return room.ok ? appendLine(folder, REFUSALS_FILE, line) : room;
 };
 
-/** The end of the acts' log. */
+/** The end of the log of remote acts. */
 export const readActs = (folder: string): ({ ok: true } & Parsed<ActLine>) | Refused => {
   const path = join(folder, ACTS_FILE);
   return attempt(path, "read", () => parseActs(tailOf(path)));
@@ -91,6 +93,10 @@ export const readActs = (folder: string): ({ ok: true } & Parsed<ActLine>) | Ref
 
 /** The end of the refusals' file, after the end of the one before it. */
 export const readRefusals = (folder: string): ({ ok: true } & Parsed<RefusalLine>) | Refused => {
-  const path = join(folder, REFUSALS_FILE);
-  return attempt(path, "read", () => parseRefusals(`${tailOf(join(folder, REFUSALS_BEFORE))}\n${tailOf(path)}`));
+  const [before, latest] = [REFUSALS_BEFORE, REFUSALS_FILE].map((name) => {
+    const path = join(folder, name);
+    return attempt(path, "read", () => ({ text: tailOf(path) }));
+  });
+  if (!before.ok) return before;
+  return latest.ok ? { ok: true, ...parseRefusals(`${before.text}\n${latest.text}`) } : latest;
 };

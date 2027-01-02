@@ -93,14 +93,14 @@ export const makeCode = (folder: string, { name: asked, rights }: { name: string
 
 /**
  * Tries a code as typed. The right one makes a device of this login; its secret is only in the answer. `why` is for the
- * log, never for the device. RMT-R8: `record` writes the pairing in the log of acts before the device is made; when it
+ * log, never for the device. RMT-R8: `record` writes the pairing in the log of remote acts before the device is made; when it
  * can't, there is no device and the code stays.
  */
 export const pairDevice = (
   folder: string,
   { code: typed, login }: { code: string; login: string },
   clock: () => Date,
-  record: (device: { name: string; rights: Rights }, now: Date) => { ok: true } | Refused = () => ({ ok: true }),
+  record: (device: { name: string; rights: Rights }, now: Date) => { ok: true } | Refused,
 ): Promise<{ ok: true; secret: string } | Refused> =>
   changeStore(folder, "a device being paired", clock, (store, write, now) => {
     const counted = countTry(store, now);

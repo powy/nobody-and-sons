@@ -134,8 +134,11 @@ export const redeemRealToken = (pending, token, { now, hostName }) => {
 
 /**
  * RMT-R8: what a form asks, as the log of remote acts names it: its run's label and project, whether it may start or
- * not. What can't be resolved is named by its action alone, never by what was typed.
- * @param {Map<string, {action: object, created: number}>} pending
+ * not. What can't be resolved is named by its action alone, never by what was typed: the form's token must be checked
+ * first (isDeviceForm), which makes `fields.action` one the page wrote.
+ * @param {Map<string, {action: object, created: number}>} pending the real runs offered
+ * @param {{action?: string, target?: string, real?: string}} fields
+ * @param {{projects: Array<{name: string}>, hostName: string}} context see uiAction
  * @returns {{what: string, project: string|null}}
  */
 export const whatIsAsked = (pending, fields, context) => {

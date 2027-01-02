@@ -16,7 +16,7 @@ const secondOf = (time: string): string => new Date(time).toISOString().slice(0,
 
 const table = (headings: string[], rows: string[][]): string => tableOfCards(headings, rows.map((cells) => cells.map(escapeHtml)));
 const failure = (why: string): string => `<p>${problem(why)}</p>`;
-const unreadableNote = (count: number): string => (count > 0 ? failure(`${count} lines of this log can't be read`) : "");
+const unreadableNote = (count: number): string => (count > 0 ? failure(`${count} ${count === 1 ? "line" : "lines"} of this log can't be read`) : "");
 
 const devicesPart = (read: DevicesFacts["devices"]): string => {
   if (!read.ok) return failure(read.why);
@@ -48,6 +48,7 @@ const refusalsPart = (read: DevicesFacts["refusals"]): string => {
   return `${unreadableNote(read.unreadable)}${shown}`;
 };
 
+/** The whole page /devices: the devices, the latest acts, the latest refusals. All it shows is made safe for HTML; it holds no form. */
 export const devicesPage = ({ devices, acts, refusals, running }: DevicesFacts): string =>
   page(
     "nbs: devices",

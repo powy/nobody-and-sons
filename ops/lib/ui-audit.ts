@@ -2,8 +2,9 @@
 // of <state>/ui/refusals.jsonl (forms refused on the remote name), and which of them /devices shows. The files are
 // written and read by ops/lib/ui-audit-io.ts.
 import { isObject } from "./review-plan.ts";
+import { isDate, parseJson } from "./ui-pairing.ts";
 
-/** One line of the acts' log. An act has two with the same id: `result` is null in the first, written before it starts. */
+/** One line of the log of remote acts. An act has two with the same id: `result` is null in the first, written before it starts. */
 export type ActLine = { id: string; time: string; device: string; login: string; what: string; project: string | null; result: string | null };
 /** A refused form, or how many were refused without a line of their own in the minute before. */
 export type RefusalLine = { time: string; login: string; device: string | null; route: string } | { time: string; count: number };
@@ -18,29 +19,20 @@ export const REFUSALS_SHOWN = 50;
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isTextOrNull = (value: unknown): value is string | null => value === null || isText(value);
-const isTime = (value: unknown): value is string => isText(value) && !Number.isNaN(Date.parse(value));
 
 const parseAct = (value: unknown): ActLine | null => {
   if (!isObject(value)) return null;
   const { id, time, device, login, what, project, result } = value;
-  const valid = isText(id) && isTime(time) && isText(device) && isText(login) && isText(what) && isTextOrNull(project) && isTextOrNull(result);
+  const valid = isText(id) && isDate(time) && isText(device) && isText(login) && isText(what) && isTextOrNull(project) && isTextOrNull(result);
   return valid ? { id, time, device, login, what, project, result } : null;
 };
 
 const parseRefusal = (value: unknown): RefusalLine | null => {
   if (!isObject(value)) return null;
   const { time, login, device, route, count } = value;
-  if (!isTime(time)) return null;
+  if (!isDate(time)) return null;
   if (typeof count === "number") return { time, count };
   return isText(login) && isTextOrNull(device) && isText(route) ? { time, login, device, route } : null;
-};
-
-const parseJson = (text: string): unknown => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
 };
 
 const parseLines = <Line>(text: string, parse: (value: unknown) => Line | null): Parsed<Line> => {
@@ -49,7 +41,7 @@ const parseLines = <Line>(text: string, parse: (value: unknown) => Line | null):
   return { lines, unreadable: parsed.length - lines.length };
 };
 
-/** The acts' log from its text. A line that isn't one (cut short by a crash) is only counted. */
+/** The log of remote acts from its text. A line that isn't one (cut short by a crash) is only counted. */
 export const parseActs = (text: string): Parsed<ActLine> => parseLines(text, parseAct);
 /** The refusals from their files' text, in the same way. */
 export const parseRefusals = (text: string): Parsed<RefusalLine> => parseLines(text, parseRefusal);
@@ -73,7 +65,7 @@ export const routeForLog = (path: string | null): string => ROUTES.find((route) 
 const OWN_LINES_A_MINUTE = 10;
 const MINUTE_MS = 60_000;
 /** The latest own lines with one more, now; or null when the last minute already had its ten: this refusal is only counted. */
-export const giveOwnLine = (given: OwnLines, now: number): OwnLines | null => {
-  const recent = given.filter((at) => now - at < MINUTE_MS);
+export const withOwnLine = (times: OwnLines, now: number): OwnLines | null => {
+  const recent = times.filter((at) => now - at < MINUTE_MS);
   return recent.length < OWN_LINES_A_MINUTE ? [...recent, now] : null;
 };

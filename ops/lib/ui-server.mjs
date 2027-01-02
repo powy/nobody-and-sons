@@ -61,7 +61,7 @@ import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
 import { callerOf, classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
 import { deviceFormTokens, isDeviceForm } from "./ui-device-forms.ts";
 import { withoutUnseen } from "./ui-devices.ts";
-import { giveOwnLine, routeForLog } from "./ui-audit.ts";
+import { withOwnLine, routeForLog } from "./ui-audit.ts";
 import { appendAct, appendRefusal, readActs, readRefusals } from "./ui-audit-io.ts";
 import { devicesPage } from "./ui-devices-page.ts";
 import { DEVICE_COOKIE, DEVICE_DAYS, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
@@ -333,7 +333,7 @@ const changeState = (server, change) => {
 };
 
 /**
- * RMT-R8: what one form of a paired device leaves in the log of acts: start before its command starts, end with its
+ * RMT-R8: what one form of a paired device leaves in the log of remote acts: start before its command starts, end with its
  * result, or alone when nothing starts. An end that can't be written is only said in the server's own log.
  */
 const actLog = (server, { name: device, login }, { what, project }) => {
@@ -341,14 +341,14 @@ const actLog = (server, { name: device, login }, { what, project }) => {
   const write = (result) => changeState(server, () => appendAct(server.devices, { id, time: new Date().toISOString(), device, login, what, project, result }));
   const end = (result) => {
     const written = write(result);
-    if (!written.ok) server.complain(`nbs ui: an act's result is not in the log of acts (${what}: ${result}): ${written.why}`);
+    if (!written.ok) server.complain(`nbs ui: an act's result is not in the log of remote acts (${what}: ${result}): ${written.why}`);
   };
   return { id, start: () => write(null), end };
 };
 /** The local page's forms leave nothing in the log of remote acts. */
 const NOT_LOGGED = { id: undefined, start: () => ({ ok: true }), end: () => {} };
 
-/** A form that starts nothing: its page, and why in the log of acts. */
+/** A form that starts nothing: its page, and why in the log of remote acts. */
 const refuseForm = ({ log }, why, status, page, response) => {
   log.end(`not started: ${why}`);
   return send(response, status, page);
@@ -369,7 +369,13 @@ const run = async (server, action, sender, response) => {
   // RMT-Q8: the service starts a command only from merged code.
   const refused = userStateRefusal(server.config) ?? server.refuseRun?.() ?? null;
   if (refused) return refuseForm(sender, refused, 409, refusalPage(409, refused), response);
-  mkdirSync(server.runs, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(server.runs, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    const why = "the folder of the run files can't be made";
+    server.complain(`nbs ui: ${action.label} was not started, ${why}: ${error.message}`);
+    return refuseForm(sender, why, 500, refusalPage(500, `${why}: nothing was started`), response);
+  }
   const claim = claimMarker(server, action, startedText, log.id);
   if (!claim.ok) {
     const busy = admitRun(claim.running);
@@ -379,7 +385,7 @@ const run = async (server, action, sender, response) => {
   const logged = log.start();
   if (!logged.ok) {
     releaseRun(server);
-    server.complain(`nbs ui: ${action.label} was not started, the log of acts can't be written: ${logged.why}`);
+    server.complain(`nbs ui: ${action.label} was not started, the log of remote acts can't be written: ${logged.why}`);
     return send(response, 500, refusalPage(500, "the log of remote acts can't be written: nothing was started"));
   }
   // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
@@ -512,21 +518,21 @@ const writeRefusal = (server, line) => {
   if (!written.ok) complainOnceAMinute(server, "refusals", `nbs ui: a refused form is not in the log of refusals: ${written.why}`);
 };
 /** RMT-R8: one line for the refusals counted since the last, if any. */
-const writeRefusedMore = (server) => {
-  const count = server.refusedMore;
-  server.refusedMore = 0;
+const writeRefusalCount = (server) => {
+  const count = server.refusalsToCount;
+  server.refusalsToCount = 0;
   if (count > 0) writeRefusal(server, { count });
 };
 const COUNT_REFUSALS_MS = 60 * 1000;
 /** RMT-R8: a refused form, with a line of its own under an allowed login, ten a minute at most, or counted with the others. */
 const logRefusal = (server, path, { login, device }) => {
-  const own = login === undefined ? null : giveOwnLine(server.ownLines, performance.now());
+  const own = login === undefined ? null : withOwnLine(server.ownLineTimes, performance.now());
   if (own) {
-    server.ownLines = own;
+    server.ownLineTimes = own;
     return writeRefusal(server, { login, device: device?.name ?? null, route: routeForLog(path) });
   }
-  if (server.refusedMore === 0) setTimeout(() => writeRefusedMore(server), COUNT_REFUSALS_MS).unref();
-  server.refusedMore += 1;
+  if (server.refusalsToCount === 0) setTimeout(() => writeRefusalCount(server), COUNT_REFUSALS_MS).unref();
+  server.refusalsToCount += 1;
 };
 
 // RMT-D12: on the remote name every refusal is this one, whatever was wrong. The connection ends with it, always: a
@@ -645,7 +651,8 @@ const showDevices = (server, response) => {
       devices: stored.ok ? { ok: true, devices: withoutUnseen(stored.store, new Date()).devices } : stored,
       acts: readActs(server.devices),
       refusals: readRefusals(server.devices),
-      running: currentRun(server)?.act,
+      // Read only: a page a device opens stops no command and removes no marker.
+      running: (server.running ?? markedRun(server.runs))?.act,
     }),
   );
 };
@@ -739,8 +746,8 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       // RMT-R12: the unknown device cookies counted by login, and the logins locked.
       locks: new Map(),
       // RMT-R8: when the latest refusals got a line of their own, and how many more wait for the line that counts them.
-      ownLines: [],
-      refusedMore: 0,
+      ownLineTimes: [],
+      refusalsToCount: 0,
       // When each line of complainOnceAMinute was last printed.
       complained: new Map(),
     };
@@ -749,7 +756,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
     // a second stops it with its whole process group. The command runs in a session of its own (UI-R4), so it doesn't
     // get the terminal's Ctrl-C itself.
     const stopped = () => {
-      writeRefusedMore(state);
+      writeRefusalCount(state);
       say("nbs ui stopped.");
       process.exit(0);
     };

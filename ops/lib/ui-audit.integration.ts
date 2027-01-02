@@ -3,7 +3,9 @@
 // the log as it finds it. Requests carry the headers Tailscale Serve adds: nothing here joins a tailnet.
 // Prerequisite: node. Run: node --test ops/lib/ui-audit.integration.ts
 import { test, before, after, beforeEach } from "node:test";
+import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
@@ -233,6 +235,88 @@ test("RMT-R8: no act and no pairing without its line: with a log that can't be w
   rmSync(actsFile, { recursive: true });
   assert.equal((await pairWith(port, made.code)).status, 303, "the code still works");
   assert.equal((await post(port, "phone", form)).status, 200, "and nothing is left running");
+});
+
+test("RMT-R8: a real run whose line can't be written doesn't start, and its offer is used up", { timeout: 30000 }, async () => {
+  const { port } = await serve();
+  const dry = await post(port, "phone", await formOf(port, STOP_SHOP));
+  const offer = formIn(dry.body, { real: dry.body.match(/name="real" value="([^"]+)"/)?.[1] ?? "" });
+  rmSync(actsFile);
+  mkdirSync(actsFile);
+  assert.equal((await post(port, "phone", offer)).status, 500);
+  assert.ok(!runFiles().some((name) => name.endsWith("_real.log")));
+  rmSync(actsFile, { recursive: true });
+  const again = await post(port, "phone", offer);
+  assert.equal(again.status, 403);
+  assert.match(again.body, /already started/);
+});
+
+test("RMT-R8: an act that can't start for want of the runs' folder leaves its line too", async () => {
+  const { port, log } = await serve();
+  const form = await formOf(port, STOP_SHOP);
+  writeFileSync(runs, "");
+  const answer = await post(port, "phone", form);
+  assert.equal(answer.status, 500);
+  const [line, ...rest] = acts();
+  assert.deepEqual([line.what, rest], ["nbs stop shop --dry-run", []]);
+  assert.match(String(line.result), /^not started: .*folder/);
+  assert.ok(log.some((each) => each.includes(runs)), log.join("\n"));
+});
+
+test("RMT-R8: looking at /devices removes no marker", async () => {
+  const { port } = await serve();
+  mkdirSync(runs, { recursive: true });
+  const stale = JSON.stringify({ bootId: "another boot", holder: { pid: process.pid, start: "1" }, pgid: null, pgidStart: null, label: "nbs stop shop", started: "2027-01-02T10:00:00Z" });
+  writeFileSync(marker, stale);
+  await devicesPage(port);
+  assert.equal(textOf(marker), stale);
+});
+
+/** A server of its own process, stopped by SIGTERM as the service is. */
+const serveApart = async (t: TestContext): Promise<{ port: number; stop: () => void; ended: Promise<number | null> }> => {
+  const script = join(scratch, "serve.mjs");
+  writeFileSync(script, `import { createServer } from "node:http";
+import { serveUi } from ${JSON.stringify(new URL("./ui-server.mjs", import.meta.url).href)};
+const probe = createServer().listen(0, "${ADDRESS}", () => {
+  const { port } = probe.address();
+  const onReady = () => console.log("ready " + port);
+  probe.close(() => serveUi(${JSON.stringify(config)}, { port, say: () => {}, complain: console.error, nbsScript: ${JSON.stringify(stub)}, runs: ${JSON.stringify(runs)}, onReady }));
+});
+`);
+  const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => child.kill("SIGKILL"));
+  const ended = new Promise<number | null>((resolve) => child.on("close", resolve));
+  const port = await new Promise<number>((resolve, reject) => {
+    child.stdout.on("data", (chunk) => resolve(Number(String(chunk).match(/ready (\d+)/)?.[1])));
+    ended.then(() => reject(new Error("the server ended before it was ready")));
+  });
+  return { port, stop: () => child.kill("SIGTERM"), ended };
+};
+const strangerPost = (port: number) => call(port, { method: "POST", path: "/run", headers: { "tailscale-user-login": "stranger@example.com" } });
+
+test("RMT-R8: a server that stops writes the count of refusals still waiting", { timeout: 30000 }, async (t) => {
+  const { port, stop, ended } = await serveApart(t);
+  await strangerPost(port);
+  assert.deepEqual(refusals(), []);
+  stop();
+  assert.equal(await ended, 0);
+  assert.deepEqual(refusals().map(({ count }) => count), [1]);
+});
+
+test("RMT-R8: a server that stops once its command has ended writes the act's result and the count", { timeout: 30000 }, async (t) => {
+  const { port, stop, ended } = await serveApart(t);
+  const form = await formOf(port, STOP_SHOP);
+  writeFileSync(hold, "");
+  await new Promise<void>((resolve) => {
+    // Its page is not waited for: the server may end before the last of it is out.
+    post(port, "phone", form, { onFirst: resolve }).catch(() => {});
+  });
+  await strangerPost(port);
+  stop();
+  rmSync(hold);
+  assert.equal(await ended, 0);
+  assert.equal(acts().at(-1)?.result, "exited with 0");
+  assert.deepEqual(refusals().map(({ count }) => count), [1]);
 });
 
 test("RMT-R8: a browser that leaves doesn't keep its act from its result", { timeout: 30000 }, async () => {
