@@ -100,7 +100,7 @@ const sealedValue = (text: string, digest: string): Json | undefined => {
  * of this project that this version knows, and it is at most 30 minutes old. Otherwise why not. now: milliseconds since
  * 1970.
  */
-export const readSendPlan = (text: string, { digest, project, now }: { digest: string; project: string; now: number }): { plan: PreparedPlan } | { error: string } => {
+export const readPlan = (text: string, { digest, project, now }: { digest: string; project: string; now: number }): { plan: PreparedPlan } | { error: string } => {
   const value = sealedValue(text, digest);
   if (value === undefined) return { error: "the plan's content does not give its digest: nothing was sent; prepare it again" };
   const plan = parsePlan(value);

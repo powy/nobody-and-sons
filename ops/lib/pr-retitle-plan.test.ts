@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readSendPlan } from "./pr-approve-plan.ts";
+import { readPlan } from "./pr-approve-plan.ts";
 import { changesNothing, retitleDifferences, retitleLines, shownDifferences } from "./pr-retitle-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
 import type { GitHubPullRequest, PlanEntry, RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
@@ -121,8 +121,8 @@ test("SND-R10, SND-R7: a retitle's plan is compared with main, the tip, the base
 });
 
 test("SND-R10, SND-D10: a retitle's plan is read back as it was made; one that isn't whole is refused", () => {
-  const reading = (value: object): ReturnType<typeof readSendPlan> =>
-    readSendPlan(JSON.stringify(value), { digest: planDigest(value as RetitlePlan), project: "shop", now: Date.parse(AT) + 60_000 });
+  const reading = (value: object): ReturnType<typeof readPlan> =>
+    readPlan(JSON.stringify(value), { digest: planDigest(value as RetitlePlan), project: "shop", now: Date.parse(AT) + 60_000 });
   assert.deepEqual(reading(PLAN), { plan: PLAN });
   // A description written on GitHub may be longer than one nbs sends.
   const long = { ...PLAN, branches: [planned({ replaces: { title: "x", description: "x".repeat(65_500) } })] };
@@ -136,6 +136,6 @@ test("SND-R10, SND-D10: a retitle's plan is read back as it was made; one that i
     ["two branches", { ...PLAN, branches: [PLANNED, { ...PLANNED, branch: "feat/b" }] }],
   ];
   for (const [what, value] of refused) assert.ok("error" in reading(value), what);
-  const old = readSendPlan(JSON.stringify(PLAN), { digest: planDigest(PLAN), project: "shop", now: Date.parse(AT) + 31 * 60_000 });
+  const old = readPlan(JSON.stringify(PLAN), { digest: planDigest(PLAN), project: "shop", now: Date.parse(AT) + 31 * 60_000 });
   assert.match("error" in old ? old.error : "", /nothing was edited; prepare it again: nbs pr shop --retitle feat\/a --prepare/);
 });

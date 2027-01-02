@@ -412,7 +412,7 @@ const main = async () => {
     }
     if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
     if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
-    if (commandLine.approve) return approveSendWork(loaded.config, found.project.name, commandLine.approve, dryRun);
+    if (commandLine.approve) return approveWork(loaded.config, found.project.name, commandLine.approve, dryRun);
     if (commandLine.retitle) return retitleWork(loaded.config, found.project.name, commandLine.branch, { prepare: Boolean(commandLine.prepare), dryRun });
     const work = commandLine.prepare ? prepareSendWork : prWork;
     return work(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
@@ -859,7 +859,7 @@ const retitleWork = (config, project, branch, { prepare, dryRun }) => {
 };
 
 // SND-R7: nbs pr --approve.
-const approveSendWork = (config, project, digest, dryRun) =>
+const approveWork = (config, project, digest, dryRun) =>
   unwatchedSendWork(config, project, dryRun, { words: ["--approve", digest], what: "main is synced first; the plan is applied only if nothing moved since" }, (options) => runApprove(config, project, digest, options));
 
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
