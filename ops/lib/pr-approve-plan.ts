@@ -14,7 +14,7 @@ import type { Json, PlanEntry, PlannedBranch, PreparedPlan, RetitledBranch, Send
 import { isObject } from "./review-plan.ts";
 
 /** What a plan is compared with: the facts of a batch of its branches, read now. main: null when the mailbox has none. */
-export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" | "checks" | "vmWork"> & { main: string | null; entries: PlanEntry[] };
+export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" | "checks" | "suites" | "vmWork"> & { main: string | null; entries: PlanEntry[] };
 
 /** SND-Q1: how long a plan may be approved. */
 const LIFE_MINUTES = 30;

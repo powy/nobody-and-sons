@@ -10,6 +10,7 @@ import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { notReadyReasons } from "./pr-ready-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
+import type { DocumentSuite } from "./pr-suite-plan.ts";
 import { unreadTasksLines } from "./pr-vm-work-plan.ts";
 import type { VmWork, VmWorkFacts } from "./pr-vm-work-plan.ts";
 import { oneLine } from "./review-report-plan.mjs";
@@ -137,6 +138,8 @@ export type DocumentBranch = {
   /** one line each, the checks that couldn't run included */
   problems: string[];
   checks: { state: ChecksState; at: string | null };
+  /** absent when the project names no suite, or its loop doesn't know it */
+  suite?: DocumentSuite;
   vmWork: string[];
   ready: boolean;
   notReady: string[];

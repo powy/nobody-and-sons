@@ -6,7 +6,7 @@ import type { BatchFacts, DocumentBranch } from "./pr-check-plan.ts";
 import { documentConflicts } from "./pr-conflicts-plan.ts";
 
 /** One branch as it would be sent. Its texts are the VM's or GitHub's: a reader of the file trusts none. */
-export type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "checks" | "vmWork" | "conflicts"> & {
+export type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "checks" | "suite" | "vmWork" | "conflicts"> & {
   tip: string;
   base: string;
   title: string;
@@ -35,7 +35,7 @@ export type PreparedPlan = SendPlan | RetitlePlan;
 export type PlanEntry = { name: string; base: string; title: string; body: string; commit: string };
 
 /** The facts of a batch that its plan holds. */
-type PlanFacts = Pick<BatchFacts, "pullRequests" | "checks" | "vmWork" | "unmergeable">;
+type PlanFacts = Pick<BatchFacts, "pullRequests" | "checks" | "suites" | "vmWork" | "unmergeable">;
 
 /** A send whose checks passed: what the approval would show (without its question), and what it was made from; main: null when the mailbox has none. */
 export type CheckedSend = { entries: PlanEntry[]; lines: string[]; read: PlanFacts & { main: string | null } };

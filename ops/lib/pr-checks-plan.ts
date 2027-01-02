@@ -3,6 +3,7 @@
 // Pure: state-copy-io.ts reads the state copy.
 import type { ChecksRecord } from "./checks-record-io.ts";
 import { shownValue } from "./pr-problems-plan.ts";
+import type { BranchSuite } from "./pr-suite-plan.ts";
 import { readiness } from "./review-report-plan.mjs";
 
 /** What a record that can be read says; without one, the state is none. */
@@ -17,8 +18,11 @@ export type BranchChecks =
   | { state: RecordState; at: string | null; age: number | null; missing?: undefined }
   | { state: "none"; at: null; age: null; missing: string };
 
-/** The checks of the branches to send, and the state copy's age in seconds (null: not known). */
-export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number | null };
+/**
+ * The checks of the branches to send, and the state copy's age in seconds (null: not known). suites: what the suite
+ * proved for each of them; absent when the project names none, or its loop doesn't know it.
+ */
+export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number | null; suites?: Map<string, BranchSuite> };
 
 /** SND-Q4: the age in seconds past which the state copy is stale: the hourly pass's period. */
 const STALE_AFTER_SECONDS = 3600;
