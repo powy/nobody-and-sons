@@ -195,7 +195,7 @@ RMT-S13 was added by the user's review of 2026-12-26, after the review of the wh
 - Cookies: `nbs_ui_<port>` (the launch secret, local address only, unchanged); `__Host-nbs-device` (`Secure; HttpOnly; SameSite=Strict; Path=/`, 90 days; remote name only; RMT-S5).
 - Headers read on the remote name: `Host`, `Tailscale-User-Login`, `Origin`, `Sec-Fetch-Site`, `Cookie`.
 - Content security policy: today `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'`; after RMT-S2 `style-src 'self'` replaces `'unsafe-inline'`; after RMT-S11 `manifest-src 'self'; img-src 'self'` are added. No `script-src` in this spec.
-- Static files live in `ops/static/`; the list of what is served is a constant in the code.
+- Static files live in `ops/static/`, but for the manifest, made in the code (RMT-D27); what is served is a fixed list in the code.
 
 The table of requests (RMT-R4, R7, R8, R11), which RMT-S5, S6 and S8 test row by row, each for what it builds; RMT-S9 adds what is logged. `local` is `127.8.7.38:<port>`, `name` is `ui.remote.name`. It holds while the service accepts the checkout (503 otherwise, RMT-R1). A request for `name` that no row accepts gets the bare 403. Refused POSTs are logged as RMT-R8 says. The lock of RMT-R12 comes before the rows without a valid device cookie. "Device" means a cookie paired by the request's own login; one paired by another login is an unknown device, and counts.
 

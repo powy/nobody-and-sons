@@ -103,7 +103,8 @@ const gib = (kib) => `${(kib / GIB_IN_KIB).toFixed(1)} GiB`;
 
 /**
  * A page's beginning, up to and including <body>: the run page streams the rest (UI-D2). Pure but for the stylesheet's
- * address, read once from ops/static/ (RMT-D18): throws when that file can't be read, as in the installed engine.
+ * address, read once with the other static files (RMT-D18): throws when one of them can't be read, as in the installed
+ * engine.
  */
 export const pageHead = (title) =>
   [
