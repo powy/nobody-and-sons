@@ -491,7 +491,7 @@ test("RMT-R6: nbs ui unpair removes one device, and the running server refuses i
   assert.equal(await statusOf(port, tablet), 200);
   assert.deepEqual(deviceNames(), ["tablet"]);
   assert.equal(statSync(storeFile).mode & 0o777, 0o600);
-  assert.deepEqual(readdirSync(folder), ["devices.json"], "no lock or temporary file is left");
+  assert.deepEqual(readdirSync(folder).sort(), ["audit.jsonl", "devices.json"], "no lock or temporary file is left");
   const again = await pairPhone(port);
   assert.deepEqual([await statusOf(port, again), await statusOf(port, phone)], [200, 403], "its name is free again, its old cookie stays refused");
 });
@@ -678,6 +678,10 @@ test("RMT-R6, LAY-R6: while the user's state has no folder of its own, no device
     assert.match(refused.errors, /is a link/);
   }
   assert.equal(readFileSync(splitStore, "utf8"), before);
+  const files = () => readdirSync(join(instance, "state", "ui")).map((name) => [name, readFileSync(join(instance, "state", "ui", name), "utf8")]);
+  const filesBefore = files();
+  assertBareRefusal(await post(port, "CCCCC-DDDDD"), "its refusal not to be logged (RMT-R8)");
+  assert.deepEqual(files(), filesBefore);
   const forgotten = before.replace(/"lastSeen":"[^"]+"/, `"lastSeen":"${secondsAgo(91 * DAY_SECONDS)}"`);
   writeFileSync(splitStore, forgotten, { mode: 0o600 });
   assertBareRefusal(await call(port, { path: "/", headers: { cookie } }), "forgotten, its store not to be written");

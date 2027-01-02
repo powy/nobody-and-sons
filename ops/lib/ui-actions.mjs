@@ -132,6 +132,9 @@ export const redeemRealToken = (pending, token, { now, hostName }) => {
   };
 };
 
+/** RMT-R8: what a form asks, as the log of remote acts names it. */
+export const whatIsAsked = (_pending, _fields, _context) => ({ what: "", project: null });
+
 /**
  * UI-R8: what to type in a terminal for a command with a root step: the one nbs line running every step in order
  * (recommended: root and user steps alternate), then the sudo lines of its root steps, as nbs runs them (CMD-R3).

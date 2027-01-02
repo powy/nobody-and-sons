@@ -28,7 +28,7 @@ const UNKNOWN = "__Host-nbs-device=guessed";
 const LAUNCH = `nbs_ui_${PORT}=launch-secret`;
 const SAME_ORIGIN = { origin: `https://${remote.name}`, "sec-fetch-site": "same-origin" };
 const STYLE = stylesheetAddress();
-const PAGES = ["/", "/runs/2027-01-02T100000Z_stop_shop.log", "/reports/shop/2027-01-02T100000Z.md"];
+const PAGES = ["/", "/devices", "/runs/2027-01-02T100000Z_stop_shop.log", "/reports/shop/2027-01-02T100000Z.md"];
 
 type Asked = { headers?: Record<string, unknown>; cookie?: string; login?: string } & Partial<Omit<RequestFacts, "headers">>;
 /** What a request on the remote name gets: a GET of the home page under an allowed login, unless said otherwise. */
@@ -53,7 +53,7 @@ test("RMT-R4: a device paired by the request's login reads every page by GET", (
 test("RMT-R4: a device gets the pages and the static files only, and nothing by another method, whatever its rights", () => {
   for (const cookie of [PHONE, TABLET]) {
     assert.equal(ask({ path: STYLE, cookie }).kind, "static");
-    for (const path of ["/run", "/runs", "/reports", "/devices", "/static/0011/ui.css", "/favicon.ico", null]) assert.deepEqual(ask({ path, cookie }), REFUSED, String(path));
+    for (const path of ["/run", "/runs", "/reports", "/devices/", "/static/0011/ui.css", "/favicon.ico", null]) assert.deepEqual(ask({ path, cookie }), REFUSED, String(path));
     for (const method of ["HEAD", "PUT", "DELETE", "OPTIONS", undefined]) {
       for (const path of [...PAGES, "/run", STYLE]) assert.deepEqual(ask({ method, path, cookie, headers: SAME_ORIGIN }), REFUSED, `${method} ${path}`);
     }
@@ -68,7 +68,7 @@ test("RMT-R7: a form sent to /run by a device paired to act is taken, its login 
 });
 
 test("RMT-R7: a form from a device that only reads, or sent anywhere else, is refused and not counted", () => {
-  for (const path of [...PAGES, STYLE, "/run/", "/runs", "/devices", null]) {
+  for (const path of [...PAGES, STYLE, "/run/", "/runs", null]) {
     for (const cookie of [PHONE, TABLET]) assert.deepEqual(act({ path, cookie }), REFUSED, `${path} ${cookie}`);
   }
   assert.deepEqual(act({ cookie: PHONE }), REFUSED);

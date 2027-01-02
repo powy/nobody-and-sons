@@ -273,8 +273,9 @@ const prunePart = (last, now) => {
  * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure but for pageHead's read).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
  *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
- *   branches: string[]|null, branchesError?: string}>, formToken: FormToken, runs?: string[]}} facts formToken: null
- *   for a browser that can only read (RMT-D22): no form, and nothing said of one
+ *   branches: string[]|null, branchesError?: string}>, formToken: FormToken, runs?: string[], remoteAccess?: boolean}} facts
+ *   formToken: null for a browser that can only read (RMT-D22): no form, and nothing said of one; remoteAccess: whether
+ *   the host's file has ui.remote, so that there is a page /devices (RMT-R8)
  */
 export const renderHome = (facts) => {
   const readOnly = facts.formToken === null;
