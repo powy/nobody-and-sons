@@ -44,7 +44,7 @@ Review, in two passes: triage the cards (yes, no, refine), then order the yeses 
 
 Loop: a service relaunches the director headless every few minutes; each turn starts from a fresh context and reads its state from the files.
 
-Two roles ([ADR-0026](adr/0026-builder-and-corrector.md), proposed, not built yet): a builder takes the roadmap and delivers each branch with its report as the last commit; a corrector owns every delivered branch until its merge (corrections, following `main`). By default only one works at a time, and a known correction, whoever or whatever caused it, interrupts the builder.
+Two roles ([ADR-0026](adr/0026-builder-and-corrector.md), proposed): a builder takes the roadmap and delivers each branch with its report as the last commit; a corrector owns every delivered branch until its merge (corrections, following `main`). By default only one works at a time, and a known correction, whoever or whatever caused it, interrupts the builder. Built so far, inside the director's single loop: the report as the last commit, the corrector's own worktree, the walk of a stack, the interruption, the pause (`docs/specs/ROL-builder-and-corrector.md`, S1 to S10, S24 and S29). The record of a delivered branch and the two processes are still to come.
 
 ## Feature agent autonomy
 
