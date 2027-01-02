@@ -87,6 +87,7 @@ const LOOP_SCRIPTS = [
   "lib/stack.mjs",
   "lib/status.mjs",
   "lib/suite-correction.mjs",
+  "lib/suite-request.mjs",
   "lib/suite-run.mjs",
   "lib/suite.mjs",
   "lib/tasks.mjs",

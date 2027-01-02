@@ -5,7 +5,8 @@
 //
 // An entry: { id, branch, tip, covers, queuedAt }, the branch to run on and the branches a pass stands for, { id, branch,
 // tip } each, bottom first, itself last. `waits`: why it can't run yet; `notBefore` and `reason`: when it is tried again after
-// a run that judged nothing, and why; `run`: the run under way.
+// a run that judged nothing, and why; `asked`: when the user last asked for it (CHK-D12, suite-request.mjs); `run`: the run
+// under way.
 import { ENVIRONMENT_EXIT, flakyNote, flakyPart, runsAgain } from "./full-check.mjs";
 import { stackPlan, stackWaits } from "./stack-check.mjs";
 
@@ -44,16 +45,19 @@ export const suiteVerdict = (record, tip) => {
 // `correctionPending(id)`: whether a correction of it is still to run; `hasOpenBase(id)`: whether it is built on an unmerged branch;
 // `failsBelow(id)`: whether that branch, whose tip it holds, is already known to fail.
 
+/** Why a stack waits whose full check has not been run at its tips. */
+export const FULL_CHECK_FIRST = "its stack's full check comes first";
+
 /** Why a stack's big tests can't run yet: its tips are about to change, or its full check comes first; undefined when they can. */
-const whyWaits = (stack, { tasks, fullVerdictOf, followsSoon, correctionPending }) => {
+export const whyWaits = (stack, { tasks, fullVerdictOf, followsSoon, correctionPending }) => {
   if (stackWaits(stack, tasks)) return "a session may move its stack";
   if (stack.some(correctionPending)) return "a correction of its stack comes first";
   if (stack.some(followsSoon)) return "its stack follows its base first";
-  return stackPlan(stack, fullVerdictOf).run === undefined ? undefined : "its stack's full check comes first";
+  return stackPlan(stack, fullVerdictOf).run === undefined ? undefined : FULL_CHECK_FIRST;
 };
 
 /** The part of a stack the big tests are for: up to its highest branch that passes the full check. */
-const testedPart = (stack, { fullVerdictOf }) => stack.slice(0, stack.map(fullVerdictOf).lastIndexOf("pass") + 1);
+export const testedPart = (stack, { fullVerdictOf }) => stack.slice(0, stack.map(fullVerdictOf).lastIndexOf("pass") + 1);
 
 const AS_FULL_CHECK = { passed: "pass", failed: "fail" };
 /**
@@ -107,15 +111,18 @@ export const wantedSuites = (view) => {
   return wanted.filter(({ id }, index) => wanted.findIndex((other) => other.id === id) === index);
 };
 
-const isSame = (one, other) => one.branch === other.branch && one.tip === other.tip;
+/** Whether two entries are for the same run: the same branch at the same tip. */
+export const isSame = (one, other) => one.branch === other.branch && one.tip === other.tip;
 const shareABranch = (one, other) => one.covers.some(({ id }) => other.covers.some((member) => member.id === id));
 
 /**
  * CHK-D10: the queue once it holds what is `wanted`: the running entry stays; one still wanted keeps its place; one whose
- * stack moved gives it to the stack's new top; the others leave, and what is new comes last.
+ * stack moved gives it to the stack's new top; the others leave, and what is new comes last. CHK-D12: what was asked for goes
+ * before the rest, and isn't put off by a run that judged nothing before it was asked.
  */
 export const queueAfter = (entries, wanted, now) => {
-  const running = entries.filter((entry) => entry.run !== undefined);
+  const askedAt = (entry) => wanted.find((one) => isSame(entry, one))?.asked;
+  const running = entries.filter((entry) => entry.run !== undefined).map((entry) => (askedAt(entry) === undefined ? entry : { ...entry, asked: askedAt(entry) }));
   const waiting = entries.filter((entry) => entry.run === undefined);
   const open = wanted.filter((one) => !running.some((entry) => isSame(entry, one)));
   const isQueued = (one) => waiting.some((entry) => isSame(entry, one));
@@ -124,12 +131,14 @@ export const queueAfter = (entries, wanted, now) => {
       const same = left.find((one) => isSame(one, entry));
       const next = same ?? left.find((one) => !isQueued(one) && shareABranch(one, entry));
       if (next === undefined) return { kept, left };
-      const held = same !== undefined && entry.notBefore !== undefined ? { notBefore: entry.notBefore, reason: entry.reason } : {};
+      const isAskedSince = next.asked !== undefined && entry.notBefore !== undefined && Date.parse(next.asked) > Date.parse(entry.notBefore) - RETRY_MS;
+      const held = same !== undefined && entry.notBefore !== undefined && !isAskedSince ? { notBefore: entry.notBefore, reason: entry.reason } : {};
       return { kept: [...kept, { ...next, queuedAt: entry.queuedAt, ...held }], left: left.filter((one) => one !== next) };
     },
     { kept: [], left: open },
   );
-  return [...running, ...kept, ...left.map((one) => ({ ...one, queuedAt: now.toISOString() }))];
+  const next = [...kept, ...left.map((one) => ({ ...one, queuedAt: now.toISOString() }))];
+  return [...running, ...next.filter(({ asked }) => asked !== undefined), ...next.filter(({ asked }) => asked === undefined)];
 };
 
 /** CHK-D10: the entry to run now, or undefined: none while one runs; only of the stacks holding one of `ids`, when given. */
@@ -179,16 +188,17 @@ export const suiteRecords = ({ id, covers }, { state, note, at, command, log }, 
   return [...below.map((member) => recordOf(member, `suite: passed through ${top.branch} at ${time}${flaky}`)), recordOf(top, note)];
 };
 
-/** CHK-D10: the status file's `suite`: what runs and since when, what waits and why, the tips that failed (absent when none), as given. */
+/** CHK-D10: the status file's `suite`: what runs and since when, what waits and why, when each was asked for (CHK-D12), the tips that failed (absent when none), as given. */
 export const suiteStatus = ({ when, entries, failed }) => {
   const running = entries.find((entry) => entry.run !== undefined);
   const whyOf = ({ waits, notBefore, reason }) => waits ?? (notBefore === undefined ? undefined : `${reason}: tried again after ${notBefore}`);
+  const askedOf = ({ asked }) => (asked === undefined ? {} : { asked });
   const waiting = entries
     .filter((entry) => entry.run === undefined)
-    .map((entry) => ({ branch: entry.branch, tip: entry.tip, since: entry.queuedAt, ...(whyOf(entry) === undefined ? {} : { why: whyOf(entry) }) }));
+    .map((entry) => ({ branch: entry.branch, tip: entry.tip, since: entry.queuedAt, ...askedOf(entry), ...(whyOf(entry) === undefined ? {} : { why: whyOf(entry) }) }));
   return {
     when,
-    ...(running === undefined ? {} : { running: { branch: running.branch, tip: running.tip, since: running.run.startedAt, run: running.run.number } }),
+    ...(running === undefined ? {} : { running: { branch: running.branch, tip: running.tip, since: running.run.startedAt, run: running.run.number, ...askedOf(running) } }),
     waiting,
     ...(failed.length > 0 ? { failed } : {}),
   };
