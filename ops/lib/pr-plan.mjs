@@ -65,6 +65,12 @@ const kitReportOf = (reports) =>
     .sort((a, b) => (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0))
     .at(-1)?.report ?? null;
 
+/**
+ * The path of the one report the PR's title or description comes from, among those the branch adds: its kit report, else
+ * its only one; null when there is none, or several without a kit report.
+ */
+export const usedReport = (paths) => kitReportOf(paths.map((path) => ({ path })))?.path ?? (paths.length === 1 ? paths[0] : null);
+
 const linesOf = (text) => text.split("\n").map((line) => line.replace(/\r$/, ""));
 
 /**
@@ -82,7 +88,7 @@ const headingOf = (line) => {
 };
 
 /** The most characters of one value of the VM's or GitHub's in a line of nbs pr's list (SND, Constraints). */
-export const VALUE_MAX = 200;
+const VALUE_MAX = 200;
 
 /** SND-R1 (review): such a value, already escaped (escaping lengthens it), cut so it can't push the rest off the screen. */
 export const cutValue = (text, max = VALUE_MAX) => (text.length > max ? `${text.slice(0, max)}…` : text);
@@ -147,8 +153,10 @@ const kitDescription = (report) => {
 export const prBody = ({ reports, commits }) => {
   const kit = kitReportOf(reports);
   if (kit) return kitDescription(kit);
-  return reports.length === 1
-    ? reports[0].text
+  const used = usedReport(reports.map(({ path }) => path));
+  const only = reports.find(({ path }) => path === used);
+  return only
+    ? only.text
     : commits
         .filter((commit) => !commit.merge)
         .map((commit) => `- ${commit.subject}\n`)

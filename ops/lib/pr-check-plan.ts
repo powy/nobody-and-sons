@@ -1,6 +1,6 @@
 // What nbs pr --check prints (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R3, SND-R4): one value per branch,
-// and its two forms, the lines and the JSON document.
-// Pure: pr-check-io.ts makes the checks.
+// and its two forms, the lines and the JSON document. What the checks of a batch find (BatchFacts) is described here for
+// every form of nbs pr. Pure: pr-batch-io.mjs makes the checks (readBatch).
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import type { BranchChecks, ChecksFacts, ChecksState } from "./pr-checks-plan.ts";
 import { conflictText, documentConflicts, mergesSkippedLines } from "./pr-conflicts-plan.ts";

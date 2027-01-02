@@ -80,7 +80,7 @@ export const canonicalJson = (value: Json): string => {
   return `{${fields.map(([key, field]) => `${JSON.stringify(key)}:${canonicalJson(field)}`).join(",")}}`;
 };
 
-/** SND-R6: the plan's approval digest: the SHA-256, in hexadecimal, of its canonical JSON. plan: a SendPlan, or what a file holds in its place. */
+/** SND-R6: the plan's approval digest: the SHA-256, in hexadecimal, of its canonical JSON. plan: a PreparedPlan, or what a file holds in its place. */
 export const planDigest = (plan: Json): string => createHash("sha256").update(canonicalJson(plan), "utf8").digest("hex");
 
 /** The plan's file in plans/. */

@@ -8,6 +8,7 @@ import type { ChecksState } from "./pr-checks-plan.ts";
 import type { Conflict } from "./pr-conflicts-plan.ts";
 import { branchRefusal, isOid, PR_BODY_MAX, titleRefusal } from "./pr-plan.mjs";
 import { shownValue } from "./pr-problems-plan.ts";
+import { HOLDING_TIP } from "./pr-ready-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
 import type { Json, PlanEntry, PlannedBranch, PreparedPlan, RetitledBranch, SendPlan } from "./pr-send-plan.ts";
 import { isObject } from "./review-plan.ts";
@@ -99,7 +100,7 @@ const sealedValue = (text: string, digest: string): Json | undefined => {
  * of this project that this version knows, and it is at most 30 minutes old. Otherwise why not. now: milliseconds since
  * 1970.
  */
-export const readSendPlan = (text: string, { digest, project, now }: { digest: string; project: string; now: number }): { plan: PreparedPlan } | { error: string } => {
+export const readPlan = (text: string, { digest, project, now }: { digest: string; project: string; now: number }): { plan: PreparedPlan } | { error: string } => {
   const value = sealedValue(text, digest);
   if (value === undefined) return { error: "the plan's content does not give its digest: nothing was sent; prepare it again" };
   const plan = parsePlan(value);
@@ -139,7 +140,7 @@ export const mainDifferences = (plan: PreparedPlan, now: string | null): string[
  * What changed of a pull request the plan shows, or would have shown. held: where a head that moved may stand against
  * its branch's tip without being a difference.
  */
-const pullRequestDifferences = (branch: string, then: DocumentBranch["pullRequest"], now: OpenPullRequest | undefined, held: HeadPlace[]): string[] => {
+const pullRequestDifferences = (branch: string, then: DocumentBranch["pullRequest"], now: OpenPullRequest | undefined, held: readonly HeadPlace[]): string[] => {
   if (then === null) return now ? [`${branch}'s pull request #${now.number} was opened since the plan`] : [];
   if (!now) return [`${branch}'s pull request #${then.number} is no longer open`];
   if (now.number !== then.number) return [`${branch}'s open pull request changed since the plan ${thenAndNow(`#${then.number}`, `#${now.number}`)}`];
@@ -161,7 +162,7 @@ const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pul
     // FLW-R14: the timer pushes merges to open pull requests: fine while the approved commit holds them.
     ...pullRequestDifferences(branch, planned.pullRequest, pullRequests.get(branch), ["same", "behind"]),
     // PRM-D21: a base's pull request must hold the base's tip, or the new one would show commits that aren't the branch's.
-    ...(sameBase && !inPlan.has(planned.base) ? pullRequestDifferences(planned.base, planned.basePullRequest, pullRequests.get(planned.base), ["same", "ahead"]) : []),
+    ...(sameBase && !inPlan.has(planned.base) ? pullRequestDifferences(planned.base, planned.basePullRequest, pullRequests.get(planned.base), HOLDING_TIP) : []),
     ...(checksNow === planned.checks.state || checksNow === "full-pass" ? [] : [`${branch}'s checks changed since the plan: ${CHECKS_WORDS[planned.checks.state]} then, ${CHECKS_WORDS[checksNow]} now`]),
     ...(vmWork.get(branch) ?? []).filter(({ text }) => !planned.vmWork.includes(text)).map(({ text }) => `${branch}'s work in its VM changed since the plan: ${shownValue(text)}`),
   ];

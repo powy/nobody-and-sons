@@ -52,5 +52,5 @@ export const logAct = (config: object, project: string, act: LoggedAct): string 
   }
 };
 
-/** SND-R7: when the plan of this digest was sent, as the log at this path says; null when it doesn't, or can't be read. */
+/** SND-R7: when the plan of this digest was used, as the log at this path says; null when it doesn't, or can't be read. */
 export const sentAt = (log: string, digest: string): string | null => approvedAt(readPlainFile(log, LOG_MAX) ?? "", digest);

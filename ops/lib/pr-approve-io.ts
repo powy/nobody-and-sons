@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { readPlainFile } from "./host.mjs";
 import { checkoutPath, userStatePaths } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
-import { NOTHING_DONE, planDifferences, prepareAgain, readSendPlan } from "./pr-approve-plan.ts";
+import { NOTHING_DONE, planDifferences, prepareAgain, readPlan } from "./pr-approve-plan.ts";
 import type { PresentState } from "./pr-approve-plan.ts";
 import { readBatch, sendEntries, sendRefusal, syncFirst, underSyncLock } from "./pr-batch-io.mjs";
 import { sendLines } from "./pr-batch-plan.mjs";
@@ -99,7 +99,7 @@ export const runApprove = (config: object, project: string, digest: string, { dr
   const folders = sendFolders(userStatePaths(config, process.env, homedir()).sent, project);
   const file = readPlanText(folders, project, digest);
   if ("error" in file) return stop(file.error);
-  const held = readSendPlan(file.text, { digest, project, now: Date.now() });
+  const held = readPlan(file.text, { digest, project, now: Date.now() });
   if ("error" in held) return stop(held.error);
   const { plan } = held;
   const names = plan.branches.map(({ branch }) => branch);
@@ -107,7 +107,8 @@ export const runApprove = (config: object, project: string, digest: string, { dr
   const stopped = syncFirst(config, project, { dryRun, sync, say, promptless: true, timeoutMs });
   if (stopped) return stop(stopped);
   if (plan.kind === "retitle") return approveRetitle(config, project, plan, { digest, claim: () => claimPlan(folders, digest, plan.kind), dryRun, bundle, factoryUid, gh, say, timeoutMs });
-  const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, names, { bundle, factoryUid, gh, timeoutMs }));
+  const shownBases = plan.branches.flatMap(({ base, basePullRequest }) => (basePullRequest ? [{ name: base, pullRequest: basePullRequest.number }] : []));
+  const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, names, { bundle, factoryUid, gh, timeoutMs, shownBases }));
   if (read.error !== undefined) return stop(read.error);
   const moved = presentRefusal(project, plan, names, read);
   if (moved) return stop(moved);

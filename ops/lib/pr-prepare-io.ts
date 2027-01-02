@@ -22,12 +22,12 @@ import { userStateRefusal } from "./user-state.mjs";
 export type PrepareOptions = {
   dryRun: boolean;
   /** has factory write a fresh branches.bundle (ADR-0015's wrapper), within a time limit of its own */
-  bundle: () => { ok: boolean; error?: string };
+  bundle: () => Result;
   factoryUid: number;
   /** the gh command */
   gh: string;
   /** PRM-R3's sync, first in every run (PRM-D21), that never waits either; its own dry run in a dry run */
-  sync: (options: { dryRun: boolean }) => { ok: boolean; error?: string };
+  sync: (options: { dryRun: boolean }) => Result;
   /** one line for the user */
   say: (line: string) => void;
   /** the time each network command gets */

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planDifferences, readSendPlan } from "./pr-approve-plan.ts";
+import { planDifferences, readPlan } from "./pr-approve-plan.ts";
 import type { PresentState } from "./pr-approve-plan.ts";
 import type { HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
@@ -119,9 +119,9 @@ test("SND-R7: a count of work that dropped is a difference, said as a change and
 
 /** A plan's file as --prepare writes it, and its digest, from any value. */
 const fileOf = (plan: object): { text: string; digest: string } => ({ text: JSON.stringify(plan, null, 2), digest: planDigest(plan as SendPlan) });
-const reading = (plan: object, now = minutesLater(1)): ReturnType<typeof readSendPlan> => {
+const reading = (plan: object, now = minutesLater(1)): ReturnType<typeof readPlan> => {
   const { text, digest } = fileOf(plan);
-  return readSendPlan(text, { digest, project: "shop", now });
+  return readPlan(text, { digest, project: "shop", now });
 };
 
 test("SND-R7: a plan's file is read back as it was made", () => {
@@ -146,7 +146,7 @@ test("SND-R7: a file whose content doesn't give its digest is refused, whatever 
   const { text, digest } = fileOf(plan);
   const tampered = /^the plan's content does not give its digest: nothing was sent/;
   for (const other of [text.replace("feat(send): list", "feat(send): lists"), "{}", "not json", "", "[".repeat(200_000) + "]".repeat(200_000)]) {
-    const read = readSendPlan(other, { digest, project: "shop", now: minutesLater(1) });
+    const read = readPlan(other, { digest, project: "shop", now: minutesLater(1) });
     assert.match("error" in read ? read.error : "", tampered, other.slice(0, 40));
   }
 });

@@ -7,24 +7,26 @@ import type { BatchFacts } from "./pr-check-plan.ts";
 import { conflictNotes } from "./pr-conflicts-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import { choiceLine, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
+import { stop } from "./pr-result.ts";
+import type { Result } from "./pr-result.ts";
 import type { CheckedSend, PlanEntry } from "./pr-send-plan.ts";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
 
 export type ReadyOptions = {
   dryRun: boolean;
   /** has factory write a fresh branches.bundle (ADR-0015's wrapper) */
-  bundle: () => { ok: boolean; error?: string };
+  bundle: () => Result;
   factoryUid: number;
   /** the gh command */
   gh: string;
   /** shows the lines and returns the user's answer (true: approved) */
   confirm: (lines: string[]) => boolean;
   /** PRM-R3's sync, first in every run (PRM-D21); its own dry run in a dry run */
-  sync: (options: { dryRun: boolean }) => { ok: boolean; error?: string };
+  sync: (options: { dryRun: boolean }) => Result;
   /** one line for the user */
   say: (line: string) => void;
   /** SND-R6: takes the checked branches instead of the question and the send, in a dry run too */
-  prepare?: (send: CheckedSend) => { ok: boolean; error?: string };
+  prepare?: (send: CheckedSend) => Result;
   /** the time each network command gets; none: no limit */
   timeoutMs?: number;
 };
@@ -33,13 +35,11 @@ export type ReadyOptions = {
 type Entry = PlanEntry & { basePr?: number; openPr?: number };
 type ReadFacts = Omit<BatchFacts, "entries"> & { entries: Entry[]; main: string | null; error?: undefined };
 
-const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
-
 /**
  * SND-R5: sends every ready branch of the mailbox, bases first, after one approval that also names those left out and
  * why. A branch left out, for a problem or anything else, is no failure, nor is finding nothing ready.
  */
-export const runReady = (config: object, project: string, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw, prepare, timeoutMs }: ReadyOptions): { ok: boolean; error?: string } => {
+export const runReady = (config: object, project: string, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw, prepare, timeoutMs }: ReadyOptions): Result => {
   const say = (line: string): void => sayRaw(printable(line));
   const stopped = sendRefusal(config, sync) ?? syncFirst(config, project, { dryRun, sync, say, promptless: prepare !== undefined, timeoutMs });
   if (stopped) return stop(stopped);

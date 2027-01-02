@@ -7,7 +7,7 @@ export type SendFolders = {
   plans: string;
   /** the plans --approve used (SND-R7) */
   sent: string;
-  /** the file with one line per send (SND-R11) */
+  /** the file with one line per send or retitle (SND-R11) */
   log: string;
 };
 

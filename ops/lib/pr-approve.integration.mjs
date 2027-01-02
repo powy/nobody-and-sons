@@ -445,6 +445,88 @@ test("SND-R7: a plan of --ready is approved the same way", () => {
   assert.deepEqual(creates(p).map(({ head }) => head), STACK);
 });
 
+/** feat/dish on feat/menu, whose open pull request holds its tip, on feat/cart, which has none; a plan of --ready made. */
+const planOverSent = (p, { above = [] } = {}) => {
+  commitOn(p, "feat/dish", "feat(dish): the dish", refOf(join(p.seed, ".git"), "feat/dish") ? undefined : "feat/menu");
+  for (const [name, from] of above) commitOn(p, name, `feat(${name.split("/")[1]}): more`, from);
+  prsOnGitHub(p, [{ number: 7, headRefName: "feat/menu", headRefOid: tipOf(p, "feat/menu"), baseRefName: "feat/cart" }]);
+  for (const name of ["feat/dish", ...above.map(([added]) => added)]) recordOf(p, name);
+  return prepared(p, null);
+};
+
+test("SND-R7, SND-R5: a plan of --ready on a base in an open pull request is sent, whatever is under that base", () => {
+  const p = fresh();
+  const plan = planOverSent(p, { above: [["feat/wine", "feat/dish"]] });
+  const { ok, error } = approving(p, plan.digest);
+  assert.equal(ok, true, error);
+  assert.deepEqual(creates(p).map(({ head, base }) => [head, base]), [["feat/dish", "feat/menu"], ["feat/wine", "feat/dish"]]);
+
+  // Under it, one whose open pull request lacks its last commits.
+  const q = fresh();
+  commitOn(q, "feat/dish", "feat(dish): the dish", "feat/menu");
+  prsOnGitHub(q, [
+    { number: 6, headRefName: "feat/cart", headRefOid: git(q.seed, "rev-parse", "main") },
+    { number: 7, headRefName: "feat/menu", headRefOid: tipOf(q, "feat/menu"), baseRefName: "feat/cart" },
+  ]);
+  recordOf(q, "feat/dish");
+  const lagging = approving(q, prepared(q, null).digest);
+  assert.equal(lagging.ok, true, lagging.error);
+
+  // The base's pull request got a commit made on the host since the plan: it still holds the base's tip.
+  const ahead = fresh();
+  const { digest } = planOverSent(ahead);
+  git(ahead.checkout, "fetch", "-q", ahead.paths.mailbox, "feat/menu");
+  git(ahead.checkout, "checkout", "-q", "--detach", "FETCH_HEAD");
+  git(ahead.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  prsOnGitHub(ahead, [{ number: 7, headRefName: "feat/menu", headRefOid: git(ahead.checkout, "rev-parse", "HEAD"), baseRefName: "feat/cart" }]);
+  const accepted = approving(ahead, digest);
+  assert.equal(accepted.ok, true, accepted.error);
+});
+
+test("SND-R7, PRM-D21: what is under a shown base is passed over only while its pull request holds its tip; a send of named branches never does", () => {
+  const without = /feat\/dish is built on feat\/cart, not in the batch and with no open PR/;
+  // The base moved up inside the branch's own history: its pull request lacks that commit.
+  const moved = fresh();
+  git(moved.seed, "checkout", "-q", "feat/menu");
+  git(moved.seed, "commit", "-q", "--allow-empty", "-m", "fix(menu): later");
+  const plan = planOverSent(moved);
+  git(moved.seed, "push", "-q", moved.paths.mailbox, "feat/menu");
+  refuses(moved, plan, [without, /feat\/menu has commits its open PR #7 lacks/]);
+
+  // A branch without a pull request at the base's own commit, or between the base and the branch.
+  for (const commit of ["feat/menu", "feat/dish~1"]) {
+    const between = fresh();
+    git(between.seed, "checkout", "-q", "-b", "feat/dish", "feat/menu");
+    git(between.seed, "commit", "-q", "--allow-empty", "-m", "test(dish): first");
+    git(between.seed, "checkout", "-q", "main");
+    const known = planOverSent(between);
+    git(between.seed, "push", "-q", between.paths.mailbox, `${commit}:refs/heads/feat/new`);
+    refuses(between, known, /feat\/dish is built on feat\/new, not in the batch/);
+  }
+
+  // The pull request on GitHub and the mailbox's base each hold commits the other lacks.
+  const diverged = fresh();
+  const old = planOverSent(diverged);
+  git(diverged.checkout, "fetch", "-q", diverged.paths.mailbox, "feat/cart");
+  git(diverged.checkout, "checkout", "-q", "--detach", "FETCH_HEAD");
+  git(diverged.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  prsOnGitHub(diverged, [{ number: 7, headRefName: "feat/menu", headRefOid: git(diverged.checkout, "rev-parse", "HEAD"), baseRefName: "feat/cart" }]);
+  refuses(diverged, old, [without, /feat\/menu's open PR #7 and the mailbox's feat\/menu each hold commits the other lacks/]);
+
+  // A shown base that is above the judged branch, not under it, excuses nothing.
+  const above = fresh();
+  recordOf(above, "feat/cart");
+  const both = planOverSent(above);
+  git(above.seed, "push", "-q", above.paths.mailbox, "feat/cart:refs/heads/feat/new");
+  refuses(above, both, /feat\/cart is built on feat\/new, not in the batch/);
+
+  const named = fresh();
+  planOverSent(named);
+  const { ok, error } = runBatch(config, named.project, ["feat/dish"], { ...named.options, say: () => {}, confirm: () => true });
+  assert.equal(ok, false);
+  assert.match(error, without);
+});
+
 // SND-R11: the log of what was sent and how it was approved.
 
 test("SND-R11: a send on the terminal, one of --ready and one by a digest each add one line, private, and the file only grows", () => {
