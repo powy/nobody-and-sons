@@ -2369,7 +2369,7 @@ const putBranchesBack = (checkout, who, running, changed) => {
   }
 };
 
-/** FLW-R5: a session's folder put back on `returnTo` (a branch, or a commit), what it left uncommitted undone. */
+/** FLW-R4, R5: a session's folder, or a failed refresh's, put back on `returnTo` (a branch, or a commit), what it left uncommitted undone. */
 const putBack = (folder, returnTo) => {
   if (mergeInProgress(folder)) git(folder, "merge", "--abort");
   git(folder, "reset", "-q", "--hard");
@@ -2776,7 +2776,9 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
       continue;
     }
     const result = refreshBranch(paths, task, settings, base, baseTip);
-    if (result.tip === undefined) git(corrector, "reset", "-q", "--hard", branchTip);
+    // Undone before the folder moves: a check may have left it on a local branch, which a reset to a commit would move;
+    // and not at all when the check removed its .git: git would act on a repository above it (the next job makes it again).
+    if (result.tip === undefined && isWorktreeOf(checkout, corrector)) putBack(corrector, { branch: "", sha: branchTip });
     if (result.later !== undefined) {
       console.log(`${task.id}: ${task.branch} not brought up to ${base} yet: ${result.later}`);
       unpushed.push(result.later);

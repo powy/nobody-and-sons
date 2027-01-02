@@ -2042,6 +2042,32 @@ const settleUpkeep = (home, id) => {
   assert.fail(`${id}'s upkeep session still running`);
 };
 
+test("ROL-R8, FLW-R4: a check that leaves the corrector's worktree on a local branch, then fails, moves no local branch", () => {
+  const home = makeHome("follow-check-switches", { roadmap: "- a: First\n", settings: { checkCommand: "! test -f news.txt || { git switch -q main; exit 1; }" } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const local = git(shop(home), "rev-parse", "refs/heads/main");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep?.failure.kind, "check");
+  assert.equal(git(shop(home), "rev-parse", "refs/heads/main"), local);
+  stopAll(home);
+});
+
+test("ROL-R8, FLW-R4: a check that removes the corrector's worktree from git undoes nothing in a repository above it", () => {
+  const home = makeHome("follow-check-removes-git", { roadmap: "- a: First\n", settings: { checkCommand: "! test -f news.txt || { rm .git; exit 1; }" } });
+  git(home, "init", "-q");
+  commitFile(home, "mine.txt", "committed\n", "feat: a home under git");
+  writeFileSync(join(home, "mine.txt"), "not committed\n");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep?.failure.kind, "check");
+  assert.equal(readFileSync(join(home, "mine.txt"), "utf8"), "not committed\n");
+  stopAll(home);
+});
+
 test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with its records, no model; the checkout as it was", () => {
   const home = makeHome("follow-clean", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK } });
   step(home);
