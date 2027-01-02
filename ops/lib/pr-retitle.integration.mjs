@@ -368,7 +368,7 @@ test("SND-R10, SND-R7: --prepare writes the plan and edits nothing; --approve ed
   assert.deepEqual(plan, { version: 1, kind: "retitle", project: p.project });
   assert.deepEqual([typeof at, main], ["string", git(p.seed, "rev-parse", "main")]);
   const [{ pullRequest, ...branch }] = branches;
-  assert.deepEqual(branch, { branch: "feat/cart", tip: tipOf(p), base: "main", title: NEW.title, description: NEW.body, basePullRequest: null, checks: { state: "none", at: null }, vmWork: [], replaces: { title: OLD.title, description: OLD.body } });
+  assert.deepEqual(branch, { branch: "feat/cart", tip: tipOf(p), base: "main", title: NEW.title, description: NEW.body, basePullRequest: null, checks: { state: "none", at: null }, vmWork: [], conflicts: [], replaces: { title: OLD.title, description: OLD.body } });
   assert.equal(pullRequest.number, 5);
 
   const dry = approving(p, digest, { dryRun: true });
