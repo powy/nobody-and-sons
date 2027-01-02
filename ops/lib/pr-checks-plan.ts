@@ -69,6 +69,9 @@ const PROVEN: Record<RecordState, string> = {
   failed: "failed",
 };
 
+/** SND-R7: each state in words, where its record's age doesn't count. */
+export const CHECKS_WORDS: Record<ChecksState, string> = { ...PROVEN, none: "no record" };
+
 /** SND-R3: a branch's checks in words, with the record's age. */
 export const checksText = (checks: BranchChecks): string => (checks.state === "none" ? checks.missing : `${PROVEN[checks.state]} (${recordAge(checks.age)})`);
 

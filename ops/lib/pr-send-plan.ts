@@ -5,7 +5,7 @@ import { documentChecks, documentPullRequest } from "./pr-check-plan.ts";
 import type { BatchFacts, DocumentBranch } from "./pr-check-plan.ts";
 
 /** One branch as it would be sent. Its texts are the VM's or GitHub's: a reader of the file trusts none. */
-type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "checks" | "vmWork"> & {
+export type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "checks" | "vmWork"> & {
   tip: string;
   base: string;
   title: string;
@@ -50,7 +50,7 @@ export const sendPlan = (entries: PlanEntry[], { project, at, main, pullRequests
   };
 };
 
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 
 /** SND-R6: a value as canonical JSON: the keys of every object sorted, no optional space. */
 export const canonicalJson = (value: Json): string => {
@@ -60,8 +60,8 @@ export const canonicalJson = (value: Json): string => {
   return `{${fields.map(([key, field]) => `${JSON.stringify(key)}:${canonicalJson(field)}`).join(",")}}`;
 };
 
-/** SND-R6: the plan's approval digest: the SHA-256, in hexadecimal, of its canonical JSON. */
-export const planDigest = (plan: SendPlan): string => createHash("sha256").update(canonicalJson(plan), "utf8").digest("hex");
+/** SND-R6: the plan's approval digest: the SHA-256, in hexadecimal, of its canonical JSON. plan: a SendPlan, or what a file holds in its place. */
+export const planDigest = (plan: Json): string => createHash("sha256").update(canonicalJson(plan), "utf8").digest("hex");
 
 /** The plan's file in plans/. */
 export const planFileName = (digest: string): string => `${digest}.json`;
