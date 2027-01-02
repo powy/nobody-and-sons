@@ -1,6 +1,7 @@
-// Integration test of the actions of a paired device (spec docs/specs/RMT-remote-interface.md, RMT-R7): the real server
-// on a free port of its loopback address, a scratch state folder, and a stub in place of ops/nbs.mjs that prints its
-// arguments. Requests carry the headers Tailscale Serve adds: nothing here joins a tailnet.
+// Integration test of the actions of a paired device (spec docs/specs/RMT-remote-interface.md, RMT-R7), and of the
+// link to the manifest in every page of the remote name (RMT-R10): the real server on a free port of its loopback
+// address, a scratch state folder, and a stub in place of ops/nbs.mjs that prints its arguments. Requests carry the
+// headers Tailscale Serve adds: nothing here joins a tailnet.
 // Prerequisite: node. Run: node --test ops/lib/ui-remote-actions.integration.ts
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -12,6 +13,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serveUi } from "./ui-server.mjs";
+import { manifestAddress } from "./ui-static.ts";
 
 const ADDRESS = "127.8.7.38";
 const NAME = "box.tail1234.ts.net";
@@ -241,4 +243,41 @@ test("RMT-R6, RMT-R7: an action taken counts as a visit of its device; a form re
   const taken = await post("phone", form);
   assert.match(String(taken.headers["set-cookie"]), /^__Host-nbs-device=phone-secret; .*Max-Age=7776000$/);
   assert.notEqual(lastSeen(), old);
+});
+
+test("RMT-R10: every HTML page sent on the remote name links the manifest, once; none of the local address does", { timeout: 30000 }, async () => {
+  const local = { host: `${ADDRESS}:${port}`, cookie: launchCookie };
+  const phone = { cookie: cookieOf("phone") };
+  const missingRun = "/runs/2026-12-04T10-00-00-000Z_start_shop_dry-run.log";
+  const postLocal = (fields: Fields) => call({ method: "POST", path: "/run", headers: { ...local, "content-type": "application/x-www-form-urlencoded" } }, new URLSearchParams(fields).toString());
+  const wrongInit = (home: Answer): Fields => ({ ...formIn(home, { action: "project-init" }), target: "not an address" });
+  const [phoneHome, localHome] = [await homeOf("phone"), await call({ headers: local })];
+  const remotePages = {
+    pair: await call({ path: "/pair" }),
+    home: phoneHome,
+    "home, read only": await homeOf("reader"),
+    devices: await call({ path: "/devices", headers: phone }),
+    "no such run": await call({ path: missingRun, headers: phone }),
+    run: await post("phone", formIn(phoneHome, STOP_SHOP)),
+    "a form that starts nothing": await post("phone", wrongInit(phoneHome)),
+  };
+  const otherPages = {
+    home: localHome,
+    devices: await call({ path: "/devices", headers: local }),
+    "no such run": await call({ path: missingRun, headers: local }),
+    run: await postLocal(formIn(localHome, STOP_SHOP)),
+    "a form that starts nothing": await postLocal(wrongInit(localHome)),
+    "without the launch cookie": await call({ headers: { host: local.host } }),
+    "another address": await call({ headers: { host: "evil.example" } }),
+  };
+  const assertLinks = (pages: Record<string, Answer>, count: number) => {
+    for (const [what, { headers, body }] of Object.entries(pages)) {
+      assert.match(String(headers["content-type"]), /text\/html/, what);
+      assert.match(body, /<\/html>$/, what);
+      assert.equal(body.split(`<link rel="manifest" href="${manifestAddress()}">`).length - 1, count, what);
+    }
+  };
+  assertLinks(remotePages, 1);
+  assertLinks(otherPages, 0);
+  for (const [what, { body }] of Object.entries(otherPages)) assert.doesNotMatch(body, /rel="(manifest|icon)"/, what);
 });
