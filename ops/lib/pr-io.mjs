@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
 import { runLimited } from "./limited-run.ts";
-import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ghEditWords,ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, withoutCredentials } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ghEditWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, withoutCredentials } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -105,7 +105,7 @@ export const ghList = (config, project, gh, args, { repo, timeoutMs } = {}) => {
 };
 
 // All that a batch reads of a pull request, so that one list can answer every question about it.
-const PR_FIELDS = "number,title,url,state,headRefName,headRefOid,baseRefName,headRepositoryOwner";
+export const PR_FIELDS = "number,title,url,state,headRefName,headRefOid,baseRefName,headRepositoryOwner";
 const LIST_LIMIT = 1000;
 
 /** How a batch reads a branch's pull requests: (branch, "open", "merged" or "all") → {prs} or {error}; here one gh call each. */

@@ -11,7 +11,7 @@ import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from 
 import { unprovenLines } from "./pr-checks-plan.ts";
 import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
-import { logSend } from "./pr-sent-io.ts";
+import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
@@ -359,7 +359,7 @@ const sendUntilFailure = (config, project, entries, { gh, say, gitEnv, timeoutMs
  */
 export const sendEntries = (config, project, entries, { approved, gh, say, gitEnv, timeoutMs }) => {
   const done = sendUntilFailure(config, project, entries, { gh, say, gitEnv, timeoutMs });
-  const unwritten = logSend(config, project, { kind: "send", approved, branches: done.reached, result: sendResult(done.failure === null, done.reached) });
+  const unwritten = logAct(config, project, { kind: "send", approved, branches: done.reached, result: sendResult(done.failure === null, done.reached) });
   if (unwritten) say(unwritten);
   return done;
 };

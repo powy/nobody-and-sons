@@ -6,17 +6,18 @@ import { shellLine } from "./nbs-steps.mjs";
 import { prepareAgain } from "./pr-approve-plan.ts";
 import { openPullRequest, sendRefusal, syncFirst, underSyncLock } from "./pr-batch-io.mjs";
 import type { HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
-import { branchTitle, editPullRequest, freshStaging, ghList, pullRequestsByName } from "./pr-io.mjs";
+import { branchTitle, editPullRequest, freshStaging, ghList, PR_FIELDS, pullRequestsByName } from "./pr-io.mjs";
 import { branchRefusal, fitBody, ghEditWords, isOid, prBody, printable } from "./pr-plan.mjs";
 import type { PrepareOptions } from "./pr-prepare-io.ts";
 import { reasonOf, shownValue } from "./pr-problems-plan.ts";
+import { stop } from "./pr-result.ts";
+import type { Result } from "./pr-result.ts";
 import { changesNothing, retitleDifferences, retitleLines, shownDifferences } from "./pr-retitle-plan.ts";
 import { retitledBranch } from "./pr-send-plan.ts";
 import type { CheckedPlan, GitHubPullRequest, PlanEntry, RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
-import { logSend } from "./pr-sent-io.ts";
+import { logAct } from "./pr-sent-io.ts";
 import { readBranchChecks, readVmWork } from "./state-copy-io.ts";
 
-type Result = { ok: boolean; error?: string };
 type GhOptions = Pick<PrepareOptions, "gh" | "timeoutMs">;
 type ReadOptions = GhOptions & Pick<PrepareOptions, "bundle" | "factoryUid">;
 
@@ -27,11 +28,9 @@ export type RetitleOptions = PrepareOptions & {
   prepare?: (checked: CheckedPlan) => Result;
 };
 
-const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
-
 /** What gh pr list gives of a pull request, its texts included. */
 type Listed = { number: number; url?: string; title?: string; body?: string; headRefName: string; headRefOid?: string; baseRefName?: string };
-const FIELDS = "number,title,body,url,headRefName,headRefOid,baseRefName,headRepositoryOwner";
+const FIELDS = `${PR_FIELDS},body`;
 
 /** The branch's open pull request, read from GitHub now; listed undefined: none is open. */
 const readOpen = (config: object, project: string, branch: string, { gh, timeoutMs }: GhOptions): { error: string } | { error?: undefined; listed: Listed | undefined } => {
@@ -41,10 +40,11 @@ const readOpen = (config: object, project: string, branch: string, { gh, timeout
   return { listed: prs.find(({ headRefName }) => headRefName === branch) };
 };
 
-const asGitHubHolds = ({ number, url, title, body, headRefOid }: Listed): GitHubPullRequest => ({
+const asGitHubHolds = ({ number, url, title, body, headRefOid, baseRefName }: Listed): GitHubPullRequest => ({
   number,
   url: url ?? null,
   head: isOid(headRefOid) ? (headRefOid ?? null) : null,
+  base: baseRefName ?? "",
   title: title ?? "",
   description: body ?? "",
 });
@@ -69,7 +69,8 @@ const readRetitle = (config: object, project: string, branch: string, { bundle, 
   if (open.error !== undefined) return open;
   const { listed } = open;
   if (!listed) return { error: `${branch} has no open pull request: nothing was edited` };
-  const base = listed.baseRefName ?? "";
+  const github = asGitHubHolds(listed);
+  const { base } = github;
   if (!refs.has(`refs/heads/${base}`)) return { error: `${branch}'s pull request #${listed.number} goes against ${shownValue(base)}, which the mailbox doesn't have: its texts can't be read against it, nothing was edited` };
 
   const prsOf = pullRequestsByName(config, project, gh, { timeoutMs });
@@ -83,7 +84,6 @@ const readRetitle = (config: object, project: string, branch: string, { bundle, 
 
   const placed = (pr: Listed, name: string): OpenPullRequest => openPullRequest(config, project, pr, refs.get(`refs/heads/${name}`));
   const entry: PlanEntry = { name: branch, base, title: titled.title, body: fitBody(prBody(titled.content)), commit };
-  const github = asGitHubHolds(listed);
   const facts = {
     pullRequests: new Map(basePr ? [[base, placed(basePr, base)]] : []),
     ...readBranchChecks(config, project, [{ name: branch, tip: commit }]),
@@ -110,7 +110,7 @@ const editApproved = (config: object, project: string, planned: RetitledBranch, 
   if (notClaimed !== null) return stop(notClaimed);
 
   const edited: Result = editPullRequest(config, project, pullRequest.number, { title, body: description, gh, say, timeoutMs });
-  const unwritten = logSend(config, project, {
+  const unwritten = logAct(config, project, {
     kind: "retitle",
     approved,
     ...(edited.ok ? { branches: [{ branch, tip, base, pullRequest: pullRequest.number }], result: "edited" } : { branches: [], result: "failed" }),
@@ -140,7 +140,7 @@ export const runRetitle = (config: object, project: string, branch: string, { dr
     return { ok: true };
   }
   const lines = retitleLines(project, planned, place);
-  if (prepare) return prepare({ lines, main, plan: (made) => ({ version: 1, kind: "retitle", ...made, branches: [planned] }) });
+  if (prepare) return prepare({ lines, main, planOf: (made) => ({ version: 1, kind: "retitle", ...made, branches: [planned] }) });
   if (dryRun) {
     [...lines, `a run without --dry-run asks once, then runs: ${editLine(planned)}`].forEach(say);
     return { ok: true };

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readSendPlan } from "./pr-approve-plan.ts";
 import { changesNothing, retitleDifferences, retitleLines, shownDifferences } from "./pr-retitle-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
-import type { GitHubPullRequest, PlanEntry,RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
+import type { GitHubPullRequest, PlanEntry, RetitledBranch, RetitlePlan } from "./pr-send-plan.ts";
 
 // SND-R10: the title and description of an open pull request beside those its branch's report gives now.
 
@@ -51,6 +51,11 @@ test("SND-R10, PRM-D20: a description is cut to 12 lines; a difference past what
   const wide = shown(planned({ description: `${"x".repeat(300)}new`, replaces: { title: "x", description: `${"x".repeat(300)}old` } })).join("\n");
   assert.match(wide, /they differ only past what is shown, first on line 1\b/);
   assert.doesNotMatch(shown(PLANNED).join("\n"), /past what is shown/);
+  // Text added by hand on GitHub below the part shown is about to be lost: said even when the first lines differ too.
+  const both = shown(planned({ description: `New.\n${long("end")}`, replaces: { title: "x", description: `Old.\n${long("added by hand")}` } })).join("\n");
+  assert.match(both, /they also differ past what is shown, first on line 16\b.*--prepare/);
+  const short = shown(planned({ description: `New.\n${long("end")}`, replaces: { title: "x", description: `Old.\n${long("end")}` } })).join("\n");
+  assert.doesNotMatch(short, /past what is shown/);
 });
 
 test("SND-R10: a pull request whose head isn't the mailbox's tip is said; one at the tip isn't", () => {
@@ -73,7 +78,7 @@ test("SND-R10: nothing changes when both texts are the same, line endings and th
   assert.equal(changesNothing(planned({ replaces: { ...same, description: " Why it is kept.\n" } })), false);
 });
 
-const ON_GITHUB: GitHubPullRequest = { number: 5, url: null, head: HEAD, ...PLANNED.replaces };
+const ON_GITHUB: GitHubPullRequest = { number: 5, url: null, head: HEAD, base: "main", ...PLANNED.replaces };
 
 test("SND-R10: what GitHub no longer holds as shown: its title, its description, its head, or the pull request itself", () => {
   const only = (now: GitHubPullRequest | null, words: RegExp): void => {
@@ -85,6 +90,7 @@ test("SND-R10: what GitHub no longer holds as shown: its title, its description,
   only({ ...ON_GITHUB, title: "by hand\nfeat/x" }, /^feat\/a's title on GitHub is now: by hand\\nfeat\/x$/);
   only({ ...ON_GITHUB, description: "Why it lists." }, /^feat\/a's description on GitHub changed$/);
   only({ ...ON_GITHUB, head: OTHER }, /^feat\/a's pull request #5 moved \(ccccccc then, ddddddd now\)$/);
+  only({ ...ON_GITHUB, base: "feat/b" }, /^feat\/a's pull request #5 goes against another base \(main then, feat\/b now\)$/);
   only({ ...ON_GITHUB, number: 6 }, /#5 then, #6 now/);
   only(null, /#5 is no longer open/);
   assert.equal(shownDifferences(PLANNED, { ...ON_GITHUB, title: "x", description: "y" }).length, 2);
@@ -99,7 +105,8 @@ test("SND-R10, SND-R7: a retitle's plan is compared with main, the tip, the base
   const changed: Array<[RegExp, Partial<typeof present>]> = [
     [/main moved since the plan/, { main: OTHER }],
     [/^feat\/a moved since the plan \(bbbbbbb then, ddddddd now\)/, { entry: { ...ENTRY, commit: OTHER } }],
-    [/base changed since the plan \(main then, feat\/b now\)/, { entry: { ...ENTRY, base: "feat/b" } }],
+    // Read from the same pull request, so said once.
+    [/base changed since the plan \(main then, feat\/b now\)/, { entry: { ...ENTRY, base: "feat/b" }, github: { ...ON_GITHUB, base: "feat/b" } }],
     [/^feat\/a's title is now: feat\(send\): other/, { entry: { ...ENTRY, title: "feat(send): other" } }],
     [/^feat\/a's description changed since the plan/, { entry: { ...ENTRY, body: "other" } }],
     [/title on GitHub/, { github: { ...ON_GITHUB, title: "by hand" } }],
@@ -122,12 +129,12 @@ test("SND-R10, SND-D10: a retitle's plan is read back as it was made; one that i
   const { replaces, ...sendBranch } = PLANNED;
   const refused: Array<[string, object]> = [
     ["a kind this nbs doesn't know", { ...PLAN, kind: "merge" }],
-    ["nothing replaced",{ ...PLAN, branches: [sendBranch] }],
+    ["nothing replaced", { ...PLAN, branches: [sendBranch] }],
     ["a replaced title that is no text", { ...PLAN, branches: [{ ...PLANNED, replaces: { ...replaces, title: 3 } }] }],
     ["no pull request", { ...PLAN, branches: [{ ...PLANNED, pullRequest: null }] }],
     ["two branches", { ...PLAN, branches: [PLANNED, { ...PLANNED, branch: "feat/b" }] }],
   ];
   for (const [what, value] of refused) assert.ok("error" in reading(value), what);
   const old = readSendPlan(JSON.stringify(PLAN), { digest: planDigest(PLAN), project: "shop", now: Date.parse(AT) + 31 * 60_000 });
-  assert.match("error" in old ? old.error : "", /prepare it again: nbs pr shop --retitle feat\/a --prepare/);
+  assert.match("error" in old ? old.error : "", /nothing was edited; prepare it again: nbs pr shop --retitle feat\/a --prepare/);
 });

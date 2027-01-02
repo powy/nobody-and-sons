@@ -25,14 +25,19 @@ const namedDescription = (name: string, description: string): string[] => {
   return lines.length ? [`  description ${name}:`, ...lines] : [`  description ${name}: none`];
 };
 
-/** The line that says where two descriptions first differ when the text shown of them is the same; none otherwise. */
+/** The first lines of a description as they are shown, without the count of those left out, which is no text. */
+const shownRows = (description: string): string[] => descriptionLines(description).slice(0, DESCRIPTION_LINES);
+
+/** The line that says where two descriptions first differ past what is shown of them; none when all of it shows. */
 const hiddenDifference = (then: string, now: string): string[] => {
-  // The count of the lines left out is no text: it may differ while nothing shown does.
-  const [shownThen, shownNow] = [then, now].map((description) => descriptionLines(description).slice(0, DESCRIPTION_LINES).join("\n"));
-  if (shownThen !== shownNow) return [];
   const [before, after] = [then.split("\n"), now.split("\n")];
+  const [rowsBefore, rowsAfter] = [shownRows(then), shownRows(now)];
   const longer = after.length > before.length ? after : before;
-  return [`  they differ only past what is shown, first on line ${longer.findIndex((_, index) => before[index] !== after[index]) + 1}`];
+  // Rows that are the same, or that neither text shows (undefined), of lines that aren't.
+  const hidden = longer.findIndex((_, index) => before[index] !== after[index] && rowsBefore[index] === rowsAfter[index]);
+  if (hidden === -1) return [];
+  if (rowsBefore.join("\n") === rowsAfter.join("\n")) return [`  they differ only past what is shown, first on line ${hidden + 1}`];
+  return [`  they also differ past what is shown, first on line ${hidden + 1}: the plan --prepare writes holds both whole`];
 };
 
 const bothDescriptions = ({ description, replaces }: RetitledBranch): string[] => {
@@ -66,13 +71,15 @@ export const retitleLines = (project: string, planned: RetitledBranch, place: He
 
 /**
  * SND-R10: how the pull request GitHub holds now differs from the one shown, one line each; none: it may be edited. Exact,
- * the head included: an edit made on GitHub is never overwritten unseen. now: null when none is open.
+ * the head included: an edit made on GitHub is never overwritten unseen. The base too: the texts were read against it.
+ * now: null when none is open.
  */
-export const shownDifferences = ({ branch, pullRequest: then, replaces }: RetitledBranch, now: GitHubPullRequest | null): string[] => {
+export const shownDifferences = ({ branch, base, pullRequest: then, replaces }: RetitledBranch, now: GitHubPullRequest | null): string[] => {
   if (now === null) return [`${branch}'s pull request #${then.number} is no longer open`];
   if (now.number !== then.number) return [`${branch}'s open pull request changed ${thenAndNow(`#${then.number}`, `#${now.number}`)}`];
   return [
     ...(now.head === then.head ? [] : [`${branch}'s pull request #${now.number} moved ${thenAndNow(short(then.head), short(now.head))}`]),
+    ...(now.base === base ? [] : [`${branch}'s pull request #${now.number} goes against another base ${thenAndNow(base, shownValue(now.base))}`]),
     ...(now.title === replaces.title ? [] : [`${branch}'s title on GitHub is now: ${shownValue(now.title)}`]),
     ...(now.description === replaces.description ? [] : [`${branch}'s description on GitHub changed`]),
   ];
@@ -84,5 +91,6 @@ export const shownDifferences = ({ branch, pullRequest: then, replaces }: Retitl
  */
 export const retitleDifferences = (plan: RetitlePlan, { main, entry, github }: { main: string | null; entry: PlanEntry; github: GitHubPullRequest }): string[] => {
   const [planned] = plan.branches;
-  return [...mainDifferences(plan, main), ...entryDifferences(planned, entry), ...shownDifferences(planned, github)];
+  // The entry's base is the pull request's own: entryDifferences says it, so it isn't said again.
+  return [...mainDifferences(plan, main), ...entryDifferences(planned, entry), ...shownDifferences(planned, { ...github, base: planned.base })];
 };

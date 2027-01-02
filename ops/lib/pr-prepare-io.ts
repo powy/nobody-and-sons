@@ -11,6 +11,8 @@ import { runBatch } from "./pr-batch-io.mjs";
 import { printable } from "./pr-plan.mjs";
 import { reasonOf } from "./pr-problems-plan.ts";
 import { runReady } from "./pr-ready-io.ts";
+import { stop } from "./pr-result.ts";
+import type { Result } from "./pr-result.ts";
 import { runRetitle } from "./pr-retitle-io.ts";
 import { sendFolders } from "./pr-send-folders.ts";
 import { outdatedPlanFiles, planDigest, planFileName, sendPlan, unfinishedPlanName } from "./pr-send-plan.ts";
@@ -33,7 +35,7 @@ export type PrepareOptions = {
 };
 
 /** SND-R6: the plan whole or not at all: written aside, private, then renamed. Returns its path. */
-const writePlan = (folder: string, plan: PreparedPlan,digest: string): string => {
+const writePlan = (folder: string, plan: PreparedPlan, digest: string): string => {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const temporary = join(folder, unfinishedPlanName(digest, process.pid));
   const path = join(folder, planFileName(digest));
@@ -61,7 +63,6 @@ const removeOutdatedPlans = (folder: string, say: (line: string) => void): void 
   }
 };
 
-type Result = { ok: boolean; error?: string };
 /** The options of a run that asks nothing, and what takes its checked plan. */
 type PreparingOptions = PrepareOptions & { prepare: (checked: CheckedPlan) => Result; confirm: () => boolean };
 
@@ -73,11 +74,11 @@ type PreparingOptions = PrepareOptions & { prepare: (checked: CheckedPlan) => Re
 const preparing = (config: object, project: string, { dryRun, say: sayRaw, timeoutMs = COMMAND_LIMIT_MS, ...given }: PrepareOptions, run: (options: PreparingOptions) => Result): Result => {
   const say = (line: string): void => sayRaw(printable(line));
   const refusal = userStateRefusal(config);
-  if (refusal) return { ok: false, error: `${refusal} (nothing was pushed)` };
+  if (refusal) return stop(`${refusal} (nothing was pushed)`);
   const { plans: folder } = sendFolders(userStatePaths(config, process.env, homedir()).sent, project);
   if (!dryRun) removeOutdatedPlans(folder, say);
-  const prepare = ({ lines, main, plan: planOf }: CheckedPlan): Result => {
-    if (main === null) return { ok: false, error: "the mailbox has no main to prepare a plan against: nothing was pushed" };
+  const prepare = ({ lines, main, planOf }: CheckedPlan): Result => {
+    if (main === null) return stop("the mailbox has no main to prepare a plan against: nothing was pushed");
     lines.forEach(say);
     if (dryRun) {
       say(`a run without --dry-run writes this plan, named by its digest, in ${folder}; it pushes nothing`);
@@ -88,7 +89,7 @@ const preparing = (config: object, project: string, { dryRun, say: sayRaw, timeo
     try {
       say(`nothing was pushed; the plan, its descriptions whole: ${writePlan(folder, plan, digest)}`);
     } catch (error) {
-      return { ok: false, error: printable(`the plan can't be written: ${reasonOf(error)}`) };
+      return stop(`the plan can't be written: ${reasonOf(error)}`);
     }
     say(`digest: ${digest}`);
     return { ok: true };
@@ -102,7 +103,7 @@ const preparing = (config: object, project: string, { dryRun, say: sayRaw, timeo
  */
 export const runPrepare = (config: object, project: string, branches: string[] | null, options: PrepareOptions): Result =>
   preparing(config, project, options, ({ prepare, timeoutMs, ...given }) => {
-    const sending = { ...given, timeoutMs, prepare: ({ entries, lines, read }: CheckedSend) => prepare({ lines, main: read.main, plan: (made) => sendPlan(entries, { ...read, ...made }) }) };
+    const sending = { ...given, timeoutMs, prepare: ({ entries, lines, read }: CheckedSend) => prepare({ lines, main: read.main, planOf: (made) => sendPlan(entries, { ...read, ...made }) }) };
     return branches ? runBatch(config, project, branches, sending) : runReady(config, project, sending);
   });
 

@@ -18,6 +18,9 @@ export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" 
 const LIFE_MINUTES = 30;
 const MINUTE_MS = 60_000;
 
+/** What the refusal of a plan says of what it would have done, by its kind. */
+export const NOTHING_DONE: Record<PreparedPlan["kind"], string> = { send: "nothing was sent", retitle: "nothing was edited" };
+
 /** The command that prepares a plan again. words: what followed the project: the branches, or --retitle and its branch. */
 export const prepareAgain = (project: string, words: string[]): string => `nbs pr ${[project, ...words].join(" ")} --prepare`;
 
@@ -92,7 +95,7 @@ export const readSendPlan = (text: string, { digest, project, now }: { digest: s
   const plan = parsePlan(value);
   if (plan === undefined || plan.project !== project) return { error: `this is not a plan of ${project} that this nbs can read: nothing was sent; prepare it again` };
   const names = plan.branches.map(({ branch }) => branch);
-  const again = `nothing was sent; prepare it again: ${prepareAgain(project, plan.kind === "retitle" ? ["--retitle", ...names] : names)}`;
+  const again = `${NOTHING_DONE[plan.kind]}; prepare it again: ${prepareAgain(project, plan.kind === "retitle" ? ["--retitle", ...names] : names)}`;
   const age = now - Date.parse(plan.at);
   if (age < 0) return { error: `the plan is dated ahead of this host's clock: ${again}` };
   // Rounded up: a plan refused is never said to be 30 min old.
@@ -102,6 +105,7 @@ export const readSendPlan = (text: string, { digest, project, now }: { digest: s
 
 /** A commit as a line about what moved names it. */
 export const short = (commit: string | null): string => (commit === null ? "not known" : commit.slice(0, 7));
+/** How a line about what moved ends: the value shown, then the present one, both already fit to print. */
 export const thenAndNow = (then: string, now: string): string => `(${then} then, ${now} now)`;
 
 const tipDifferences = ({ branch, tip }: PlannedBranch, now: string): string[] => (now === tip ? [] : [`${branch} moved since the plan ${thenAndNow(short(tip), short(now))}`]);
@@ -157,5 +161,5 @@ const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pul
 export const planDifferences = (plan: SendPlan, present: PresentState): string[] => {
   const inPlan = new Set(plan.branches.map(({ branch }) => branch));
   // A set: two branches built on the same base give the same line about it.
-  return [...new Set([...mainDifferences(plan, present.main),...plan.branches.flatMap((planned) => branchDifferences(planned, present, inPlan))])];
+  return [...new Set([...mainDifferences(plan, present.main), ...plan.branches.flatMap((planned) => branchDifferences(planned, present, inPlan))])];
 };

@@ -38,7 +38,7 @@ const appendLine = (path: string, line: string): void => {
  * SND-R11: a send or a retitle, added to the project's log, dated now. Returns why it couldn't be, in one line, or null:
  * the act has happened, so this never throws.
  */
-export const logSend = (config: object, project: string, act: LoggedAct): string | null => {
+export const logAct = (config: object, project: string, act: LoggedAct): string | null => {
   const { log } = sendFolders(userStatePaths(config, process.env, homedir()).sent, project);
   const unwritten = (why: string): string => `this ${act.kind}'s line in the log ${log} can't be written: ${why}`;
   const refusal = userStateRefusal(config);

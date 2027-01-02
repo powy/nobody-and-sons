@@ -120,7 +120,7 @@ const retitling = (p, answer = () => true, { branch = "feat/cart", ...options } 
 const NO_QUESTION = () => assert.fail("nothing is asked");
 const prepared = (p, branch = "feat/cart") => {
   const said = [];
-  const result = runPrepareRetitle(config, p.project, branch, {...p.options, say: (line) => said.push(line) });
+  const result = runPrepareRetitle(config, p.project, branch, { ...p.options, say: (line) => said.push(line) });
   assert.equal(result.ok, true, result.error);
   const digest = said.at(-1).replace("digest: ", "");
   return { said, digest, path: join(p.folder, "plans", `${digest}.json`) };
@@ -160,8 +160,8 @@ test("SND-R10: declined, nothing is edited and nothing is logged", () => {
   untouched(p, retitling(p, () => false), /^not approved: nothing was edited$/);
 });
 
-test("SND-R10: a title, a description or a head changed on GitHub during the question is never overwritten unseen", () => {
-  for (const change of [{ title: "feat(cart): by hand" }, { body: "By hand." }, { headRefOid: "e".repeat(40) }, { state: "CLOSED" }]) {
+test("SND-R10: a title, a description, a head or a base changed on GitHub during the question: nothing is edited", () => {
+  for (const change of [{ title: "feat(cart): by hand" }, { body: "By hand." }, { headRefOid: "e".repeat(40) }, { baseRefName: "feat/other" }, { state: "CLOSED" }]) {
     const p = fresh();
     untouched(p, retitling(p, () => (onGitHub(p, change), true)), /nothing was edited/);
   }
@@ -263,6 +263,14 @@ test("SND-R10, SND-R7, SND-R11: a plan whose edit failed is used all the same; t
   assert.equal(retitling(p).ok, true);
   assert.ok(readFileSync(p.log, "utf8").startsWith(before));
   assert.deepEqual(logOf(p).map(({ approved, result }) => [approved, result]), [[digest, "failed"], ["terminal", "edited"]]);
+});
+
+test("SND-R10, SND-R7: a plan that can't be moved to sent/ edits nothing, and is kept", () => {
+  const p = fresh();
+  const { digest, path } = prepared(p);
+  writeFileSync(join(p.folder, "sent"), "not a folder");
+  untouched(p, approving(p, digest), /can't be moved to .*nothing was edited/);
+  assert.equal(existsSync(path), true);
 });
 
 test("SND-R11: a retitle's line that can't be written is said, and the edit stands", () => {
