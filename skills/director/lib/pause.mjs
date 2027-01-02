@@ -20,7 +20,7 @@ export const pauseLine = ({ since, said, wasPaused }) => {
 };
 
 /** ROL-R16: the oldest correction that waits for the resume: { file, reason }, or undefined. `taken`: the files running sessions work on. */
-export const correctionPaused = ({ names, taken, since }) => {
+export const pausedCorrectionWait = ({ names, taken, since }) => {
   const [file] = names.filter((name) => !taken.includes(name)).sort();
   return file === undefined ? undefined : { file, reason: pausedReason(since) };
 };

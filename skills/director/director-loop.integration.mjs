@@ -32,7 +32,8 @@ const event = (status = "allowed", utilization = 0.1) =>
 // DIRECTOR_OUTCOME, as the contract says.
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
-case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
+# ROL-S7: with probe.pauses there, the user's pause arrives while the gate's probe runs.
+case "$*" in *"Reply with: ok"*) [ ! -e "$HOME/probe.pauses" ] || touch "$HOME/director/shop/.nbs-pause-requested"; cat "$HOME/event.json"; exit 0;; esac
 # FLW-S6: an impact session (in the corrector's worktree, at the branch's tip), its own modes in impact.mode, one per session, the
 # last repeating; none: it answers that nothing needs changing.
 if [ -n "$DIRECTOR_IMPACT" ]; then
@@ -6478,4 +6479,75 @@ test("ROL-R18, ROL-R16: paused while a session runs, a base that conflicts with 
   step(home);
   assert.deepEqual(results(home, "z"), ["interrupted"]);
   stopAll(home);
+});
+
+/** The quota data is two hours old, so the gate runs a probe, during which the user's pause arrives. */
+const pauseDuringGate = (home) => {
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const old = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  for (const path of readdirSync(sessions).map((name) => join(sessions, name))) writeFileSync(path, readFileSync(path, "utf8").replace(/"written_at":"[^"]*"/g, `"written_at":"${old}"`));
+  writeFileSync(join(home, "probe.pauses"), "");
+};
+
+test("ROL-R18: a pause that arrives while the gate is asked for an upkeep: its session doesn't start before the resume", () => {
+  const home = makeHome("pause-gate-upkeep", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  buildAll(home, ["a"]);
+  moveMain(home, "work-a.txt", "main own\n");
+  pauseDuringGate(home);
+  assert.match(step(home).stdout, /a: its upkeep session waits: the director is paused since/);
+  assert.equal(taskState(home, "a").upkeep.state, "due");
+  assertHeld(home);
+  rmSync(join(home, "probe.pauses"));
+  resumeLoop(home);
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "running");
+  settleUpkeep(home, "a");
+});
+
+test("ROL-R18: a pause that arrives while the gate is asked for an impact: its session doesn't start", () => {
+  const { home } = correctedStack("pause-gate-impact");
+  pauseDuringGate(home);
+  assert.match(step(home).stdout, /b: its impact session waits: the director is paused since/);
+  assertHeld(home);
+  assert.deepEqual(impactSeen(home), []);
+  assert.equal(taskState(home, "b").impact.state, "due");
+});
+
+test("ROL-R18, ROL-R16: a pause that arrives while the gate is asked for a correction: the running session is not interrupted for it", () => {
+  const home = buildingHome("pause-gate-interrupt", { modes: ["correct"] });
+  const file = writeCorrection(home, "20270102T080000Z", "a");
+  pauseDuringGate(home);
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(directorStatus(home).correctionWaits.file, file);
+  assert.match(directorStatus(home).correctionWaits.reason, /paused/);
+  assertHeld(home);
+  assert.equal(existsSync(join(home, "interrupted")), false);
+  stopAll(home);
+});
+
+test("ROL-R18, DIR-R16: a pause that arrives during the cleanup before the builders' proof: no check of it runs, its request stays", () => {
+  const home = makeHome("pause-mid-proof", { roadmap: "- a: First\n", settings: { fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a"]);
+  askProof(home, 2);
+  writeFileSync(join(home, "bin", "docker"), `#!/bin/sh\n${PAUSE_NOW}\n`, { mode: 0o755 });
+  const before = workDone(home);
+  step(home);
+  assert.deepEqual(workDone(home), before);
+  assertHeld(home);
+  assert.ok(existsSync(requestOf(home)));
+});
+
+test("ROL-R18, ROL-R16: paused, the status names the oldest correction that waits, a session running or not", () => {
+  const home = buildingHome("pause-oldest", { modes: ["sleep"] });
+  pauseLoop(home);
+  const oldest = writeCorrection(home, "20270102T080000Z", "b");
+  writeCorrection(home, "20270102T090000Z", "a");
+  step(home);
+  assert.equal(directorStatus(home).correctionWaits.file, oldest);
+  stopAll(home);
+  rmSync(join(folder(home), ".nbs-stop-requested"));
+  step(home);
+  assert.equal(directorStatus(home).correctionWaits.file, oldest);
 });

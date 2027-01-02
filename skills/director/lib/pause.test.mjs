@@ -1,7 +1,7 @@
 // ROL-R18: what a pause says and holds (spec docs/specs/ROL-builder-and-corrector.md).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { correctionPaused, pauseLine, pauseTime } from "./pause.mjs";
+import { pausedCorrectionWait, pauseLine, pauseTime } from "./pause.mjs";
 
 const SINCE = "2027-01-02T09:00:00Z";
 
@@ -21,9 +21,9 @@ test("ROL-R18: the pause is said when it begins and when its date changes, its e
 
 test("ROL-R18, ROL-R16: the oldest correction that no session has taken waits for the resume; none when there is none", () => {
   const names = ["20270102T090000Z-b.md", "20270102T080000Z-a.md", "20270102T100000Z-c.md"];
-  const waiting = correctionPaused({ names, taken: ["20270102T080000Z-a.md"], since: SINCE });
+  const waiting = pausedCorrectionWait({ names, taken: ["20270102T080000Z-a.md"], since: SINCE });
   assert.equal(waiting.file, "20270102T090000Z-b.md");
   assert.match(waiting.reason, /paused since 2027-01-02T09:00:00Z/);
-  assert.equal(correctionPaused({ names: [], taken: [], since: SINCE }), undefined);
-  assert.equal(correctionPaused({ names: ["20270102T080000Z-a.md"], taken: ["20270102T080000Z-a.md"], since: SINCE }), undefined);
+  assert.equal(pausedCorrectionWait({ names: [], taken: [], since: SINCE }), undefined);
+  assert.equal(pausedCorrectionWait({ names: ["20270102T080000Z-a.md"], taken: ["20270102T080000Z-a.md"], since: SINCE }), undefined);
 });
