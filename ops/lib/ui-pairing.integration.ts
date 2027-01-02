@@ -226,7 +226,7 @@ const tryTogether = (codes: string[]) =>
     codes.map(
       (code) =>
         new Promise<string>((resolve) => {
-          const source = `const { pairDevice } = await import(${JSON.stringify(new URL("./ui-pairing-io.ts", import.meta.url).href)}); const tried = await pairDevice(${JSON.stringify(folder)}, { code: ${JSON.stringify(code)}, login: ${JSON.stringify(LOGIN)} }, () => new Date()); console.log(tried.ok ? "paired" : tried.why);`;
+          const source = `const { pairDevice } = await import(${JSON.stringify(new URL("./ui-pairing-io.ts", import.meta.url).href)}); const tried = await pairDevice(${JSON.stringify(folder)}, { code: ${JSON.stringify(code)}, login: ${JSON.stringify(LOGIN)} }, () => new Date(), () => ({ ok: true })); console.log(tried.ok ? "paired" : tried.why);`;
           const child = spawn(process.execPath, ["--input-type=module", "-e", source], { stdio: ["ignore", "pipe", "inherit"] });
           let text = "";
           child.stdout.on("data", (chunk) => (text += chunk));
@@ -243,7 +243,7 @@ test("RMT-R5, RMT-R12: tries made at the same time stay within five, and the rig
   const results = await tryTogether(Array(8).fill(wrong));
   assert.equal(results.filter((why) => /wrong/i.test(why)).length, 5, results.join("\n"));
   assert.equal(results.filter((why) => /no code/i.test(why)).length, 3, results.join("\n"));
-  assert.equal((await pairDevice(folder, { code: made.code, login: LOGIN }, clock)).ok, false, "the fifth wrong try ended it");
+  assert.equal((await pairDevice(folder, { code: made.code, login: LOGIN }, clock, () => ({ ok: true }))).ok, false, "the fifth wrong try ended it");
   const next = await makeCode(folder, { name: "phone", rights: "read" }, clock);
   assert.ok(next.ok);
   const paired = await tryTogether(Array(4).fill(next.code));
@@ -491,7 +491,7 @@ test("RMT-R6: nbs ui unpair removes one device, and the running server refuses i
   assert.equal(await statusOf(port, tablet), 200);
   assert.deepEqual(deviceNames(), ["tablet"]);
   assert.equal(statSync(storeFile).mode & 0o777, 0o600);
-  assert.deepEqual(readdirSync(folder), ["devices.json"], "no lock or temporary file is left");
+  assert.deepEqual(readdirSync(folder).sort(), ["audit.jsonl", "devices.json"], "no lock or temporary file is left");
   const again = await pairPhone(port);
   assert.deepEqual([await statusOf(port, again), await statusOf(port, phone)], [200, 403], "its name is free again, its old cookie stays refused");
 });
@@ -664,8 +664,10 @@ test("RMT-R6, LAY-R6: while the user's state has no folder of its own, no device
   const { port, log } = await serve(split);
   const paired = await post(port, (await pair({ deviceName: "phone" }, split)).code);
   const cookie = String(paired.headers["set-cookie"]?.[0]).split("; ")[0];
+  const acting = await post(port, (await pair({ deviceName: "tablet", actions: true }, split)).code);
+  const tablet = String(acting.headers["set-cookie"]?.[0]).split("; ")[0];
   const written = JSON.parse(readFileSync(splitStore, "utf8"));
-  writeFileSync(splitStore, JSON.stringify({ ...written, devices: [{ ...written.devices[0], lastSeen: secondsAgo(61) }] }), { mode: 0o600 });
+  writeFileSync(splitStore, JSON.stringify({ ...written, devices: [{ ...written.devices[0], lastSeen: secondsAgo(61) }, written.devices[1]] }), { mode: 0o600 });
   // A link in the folder's place: the store can still be read through it, and must not be written.
   renameSync(instance, join(root, "elsewhere"));
   symlinkSync(join(root, "elsewhere"), instance);
@@ -678,6 +680,14 @@ test("RMT-R6, LAY-R6: while the user's state has no folder of its own, no device
     assert.match(refused.errors, /is a link/);
   }
   assert.equal(readFileSync(splitStore, "utf8"), before);
+  const files = () => readdirSync(join(instance, "state", "ui")).map((name) => [name, readFileSync(join(instance, "state", "ui", name), "utf8")]);
+  const filesBefore = files();
+  assertBareRefusal(await post(port, "CCCCC-DDDDD"), "its refusal not to be logged (RMT-R8)");
+  const home = await call(port, { path: "/", headers: { cookie: tablet } });
+  const token = home.body.match(/name="token" value="([^"]+)"><input type="hidden" name="action" value="factory-update"/)?.[1] ?? "";
+  const act = await call(port, { method: "POST", path: "/run", body: new URLSearchParams({ token, action: "factory-update" }).toString(), headers: { ...SAME_ORIGIN, cookie: tablet } });
+  assert.equal(act.status, 409, "nor an act that can't start");
+  assert.deepEqual(files(), filesBefore);
   const forgotten = before.replace(/"lastSeen":"[^"]+"/, `"lastSeen":"${secondsAgo(91 * DAY_SECONDS)}"`);
   writeFileSync(splitStore, forgotten, { mode: 0o600 });
   assertBareRefusal(await call(port, { path: "/", headers: { cookie } }), "forgotten, its store not to be written");

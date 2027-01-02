@@ -49,7 +49,8 @@ export const newDeviceName = (devices: Device[], asked: string | null): { ok: tr
 };
 
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
-const isDate = (value: unknown): value is string => isText(value) && !Number.isNaN(Date.parse(value));
+/** Whether a value is a date in text. */
+export const isDate = (value: unknown): value is string => isText(value) && !Number.isNaN(Date.parse(value));
 const isHex = (value: unknown): value is string => isText(value) && /^(?:[0-9a-f]{2})+$/.test(value);
 const isHash = (value: unknown): value is string => isHex(value) && value.length === 64;
 const isRights = (value: unknown): value is Rights => value === "read" || value === "actions";
@@ -68,7 +69,8 @@ const parseDevice = (value: unknown): Device | null => {
   return valid ? { id, name, login, rights, secretHash, created, lastSeen } : null;
 };
 
-const parseJson = (text: string): unknown => {
+/** A text's JSON value, or undefined when it isn't JSON. */
+export const parseJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
   } catch {

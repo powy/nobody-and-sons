@@ -133,6 +133,24 @@ export const redeemRealToken = (pending, token, { now, hostName }) => {
 };
 
 /**
+ * RMT-R8: what a form asks, as the log of remote acts names it: its run's label and project, whether it may start or
+ * not. What can't be resolved is named by its action alone, never by what was typed: the form's token must be checked
+ * first (isDeviceForm), which makes `fields.action` one the page wrote.
+ * @param {Map<string, {action: object, created: number}>} pending the real runs offered
+ * @param {{action?: string, target?: string, real?: string}} fields
+ * @param {{projects: Array<{name: string}>, hostName: string}} context see uiAction
+ * @returns {{what: string, project: string|null}}
+ */
+export const whatIsAsked = (pending, fields, context) => {
+  if (fields.real !== undefined) {
+    const action = pending.get(fields.real)?.action;
+    return action ? { what: realLabel(action), project: action.projectName } : { what: "a real run", project: null };
+  }
+  const action = uiAction(fields, context);
+  return action.ok ? { what: action.label, project: action.projectName } : { what: fields.action, project: null };
+};
+
+/**
  * UI-R8: what to type in a terminal for a command with a root step: the one nbs line running every step in order
  * (recommended: root and user steps alternate), then the sudo lines of its root steps, as nbs runs them (CMD-R3).
  * @param {{repoDir: string, userNode: string, factoryNode: string|null, hostName: string}} where
@@ -281,7 +299,8 @@ export const RUNNING_MARKER = "running.json";
  * past the time limit (UI-D9) it is `overdue`, for the server to stop. Null when there is none or the file isn't one.
  * @param {string|null} text the marker's content
  * @param {{bootId: string, startTimeOf: (pid: number) => string|null, now: number, markerPath: string}} probe
- * @returns {{label: string, started: string, pgid: number|null, overdue: boolean} | null}
+ * @returns {{label: string, started: string, pgid: number|null, overdue: boolean, act?: string} | null} act: the id of
+ *   its act in the log of remote acts (RMT-R8), when a paired device started it
  */
 export const runningFromMarker = (text, { bootId, startTimeOf, now, markerPath }) => {
   let marker;
@@ -308,5 +327,6 @@ export const runningFromMarker = (text, { bootId, startTimeOf, now, markerPath }
     started: holderAlive ? marker.started : `${marker.started}, left by an earlier nbs ui that was stopped (${markerPath} names it)`,
     pgid: leaderAlive ? marker.pgid : null,
     overdue,
+    ...(typeof marker.act === "string" ? { act: marker.act } : {}),
   };
 };

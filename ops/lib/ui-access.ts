@@ -68,16 +68,23 @@ export const isRemoteHost = (host: string | undefined, remote: Remote | undefine
 
 const isLoopback = (address: string | undefined): boolean => address !== undefined && isIPv4(address) && address.startsWith("127.");
 
+/** RMT-R4, RMT-R8: who sent a request for the remote name: its login, when it is allowed, and the device that login paired. */
+export type Caller = { login?: string; device?: Device };
+export const callerOf = ({ remote, headers, peer, devices }: Pick<RequestFacts, "headers" | "peer" | "devices"> & { remote: Remote }): Caller => {
+  const login = headers["tailscale-user-login"];
+  if (!isLoopback(peer) || typeof login !== "string" || !remote.logins.includes(login)) return {};
+  const secret = cookieValue(headers.cookie, DEVICE_COOKIE);
+  return { login, device: devices && secret !== undefined ? pairedDevice(devices, login, secret) : undefined };
+};
+
 const REFUSED: Access = { kind: "refuse" };
 
 /** RMT-R4: the spec's table of requests. */
 export const classifyRequest = ({ remote, port, headers, method, path, peer, devices, locks, now }: RequestFacts): Access => {
   if (hostAllowed(headers.host, port)) return { kind: "local" };
   if (!isRemoteHost(headers.host, remote)) return { kind: "misdirected" };
-  const login = headers["tailscale-user-login"];
-  if (!isLoopback(peer) || typeof login !== "string" || !remote.logins.includes(login)) return REFUSED;
-  const secret = cookieValue(headers.cookie, DEVICE_COOKIE);
-  const device = devices && secret !== undefined ? pairedDevice(devices, login, secret) : undefined;
+  const { login, device } = callerOf({ remote, headers, peer, devices });
+  if (login === undefined) return REFUSED;
   if (!device && isLocked(locks, login, now)) return REFUSED;
   // RMT-D5: both headers are required: another machine of the tailnet is the same site, never the same origin.
   const fromOwnPage = headers["sec-fetch-site"] === "same-origin" && headers.origin === `https://${remote.name}`;
@@ -90,7 +97,7 @@ export const classifyRequest = ({ remote, port, headers, method, path, peer, dev
   if (device && method === "GET" && path !== null && isPagePath(path)) return { kind: "page", device };
   if (device) return method === "POST" && path === "/run" && fromOwnPage && device.rights === "actions" ? { kind: "action", device } : REFUSED;
   // RMT-D22: while the store can't be read, nothing says that a device is unknown.
-  return devices && secret !== undefined ? { kind: "refuse", unknownDeviceOf: login } : REFUSED;
+  return devices && cookieValue(headers.cookie, DEVICE_COOKIE) !== undefined ? { kind: "refuse", unknownDeviceOf: login } : REFUSED;
 };
 
 const LOGGED_HOST_LENGTH = 100;

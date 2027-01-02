@@ -51,8 +51,8 @@ export const requestPath = (url) => {
   }
 };
 
-/** Whether a path is one of the pages that only show something: the home page, a run, a report (UI-R10, PRV-R7). */
-export const isPagePath = (path) => path === "/" || path.startsWith("/runs/") || path.startsWith("/reports/");
+/** Whether a path is one of the pages that only show something: the home page, the devices, a run, a report (RMT-R8, UI-R10, PRV-R7). */
+export const isPagePath = (path) => path === "/" || path === "/devices" || path.startsWith("/runs/") || path.startsWith("/reports/");
 
 /** UI-R3: whether a base image exists, from observeBaseImage: true, false, or null when the pool can't be read. */
 export const baseImageExists = (pool) => (pool.noBaseImage === null ? null : !pool.noBaseImage);
@@ -153,14 +153,15 @@ const runsList = (runs) =>
     ? `<ul>${runs.map((name) => `<li><a href="/runs/${escapeHtml(name)}">${escapeHtml(name)}</a></li>`).join("")}</ul>`
     : "<p>None yet.</p>";
 
-const problem = (text) => `<span class="problem">${escapeHtml(text)}</span>`;
+/** What went wrong, shown as such; made safe for HTML. */
+export const problem = (text) => `<span class="problem">${escapeHtml(text)}</span>`;
 
 /**
  * RMT-R9: a table whose rows ops/static/ui.css shows as cards on a narrow screen. A row's first cell names its card;
  * each other one carries its column's heading, which the hidden heading row no longer shows there. Cells are HTML
  * already made safe.
  */
-const tableOfCards = (headings, rows) => {
+export const tableOfCards = (headings, rows) => {
   const cell = (html, column) => (column === 0 ? `<td>${html}</td>` : `<td data-label="${escapeHtml(headings[column])}">${html}</td>`);
   return [
     `<table><thead><tr>${headings.map((heading) => `<th>${escapeHtml(heading)}</th>`).join("")}</tr></thead>`,
@@ -273,8 +274,9 @@ const prunePart = (last, now) => {
  * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure but for pageHead's read).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
  *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
- *   branches: string[]|null, branchesError?: string}>, formToken: FormToken, runs?: string[]}} facts formToken: null
- *   for a browser that can only read (RMT-D22): no form, and nothing said of one
+ *   branches: string[]|null, branchesError?: string}>, formToken: FormToken, runs?: string[], remoteAccess?: boolean}} facts
+ *   formToken: null for a browser that can only read (RMT-D22): no form, and nothing said of one; remoteAccess: whether
+ *   the host's file has ui.remote, so that there is a page /devices (RMT-R8)
  */
 export const renderHome = (facts) => {
   const readOnly = facts.formToken === null;
@@ -311,6 +313,7 @@ export const renderHome = (facts) => {
       unlessReadOnly(`<p>${actionForm(facts.formToken, "prune", "prune (dry run)")} removes what the keep rules allow, after its dry run.</p>`),
       "<h2>Last runs</h2>",
       runsList(facts.runs ?? []),
+      facts.remoteAccess ? '<p><a href="/devices">Paired devices and what they did</a></p>' : "",
     ].join("\n"),
   );
 };

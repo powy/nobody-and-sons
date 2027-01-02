@@ -181,6 +181,12 @@ test("PRN-R5, R10: run logs are removed only inside the run logs' folder", () =>
   assert.ok(outside.notes.some((note) => note.includes("ui-runs: not pruned: refusing to remove /home/me/.ssh/id_ed25519")));
 });
 
+test("PRN-R5, RMT-R8: the log of remote acts is never removed, even by a plan that names it", () => {
+  const acts = "/home/me/.local/state/nbs/ui/audit.jsonl";
+  const plan = composePrune([result({ stops: [], actions: [{ type: "removeRunLogs", paths: [acts], bytes: 1 }], notes: [], freedBytes: 1 }, { target: "ui-runs", allowedDirs: ["/home/me/.local/state/nbs/ui-runs"] })]);
+  assert.deepEqual([plan.actions, plan.failed], [[], ["ui-runs"]]);
+});
+
 test("PRN-R7, S2: the report lists the run logs planned and removed, without a stamp", () => {
   const result = runLogs([`${RUNS}/a.log`, `${RUNS}/b.log`]);
   const report = pruneReport({ at, dryRun: false, results: [result], done: result.plan.actions, applyError: null, disks: [] });
