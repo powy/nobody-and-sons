@@ -8,7 +8,7 @@
 // a run that judged nothing, and why; `asked`: when the user last asked for it (CHK-D12, suite-request.mjs); `run`: the run
 // under way.
 import { ENVIRONMENT_EXIT, flakyNote, flakyPart, runsAgain } from "./full-check.mjs";
-import { stackPlan, stackWaits } from "./stack-check.mjs";
+import { checkedStacks, codeBranches, stackPlan, stackWaits } from "./stack-check.mjs";
 
 const HOUR_MS = 3_600_000;
 
@@ -43,32 +43,36 @@ export const suiteVerdict = (record, tip) => {
 // What a stack is known by, for its big tests (wantedSuites, suiteFaults): `stacks`: stacksOf's; `suiteVerdictOf(id)`,
 // `fullVerdictOf(id)`: each branch's verdicts at its tip; `followsSoon(id)`: whether its branch is about to be refreshed;
 // `correctionPending(id)`: whether a correction of it is still to run; `hasOpenBase(id)`: whether it is built on an unmerged branch;
-// `failsBelow(id)`: whether that branch, whose tip it holds, is already known to fail.
+// `failsBelow(id)`: whether that branch, whose tip it holds, is already known to fail; `isDocuments(id)`: whether it changes only
+// documents (CHK-D13): the big tests are never for it, and it only counts for what may move the code above it.
 
 /** Why a stack waits whose full check has not been run at its tips. */
 export const FULL_CHECK_FIRST = "its stack's full check comes first";
 
 /** Why a stack's big tests can't run yet: its tips are about to change, or its full check comes first; undefined when they can. */
-export const whyWaits = (stack, { tasks, fullVerdictOf, followsSoon, correctionPending }) => {
+export const whyWaits = (stack, { tasks, fullVerdictOf, followsSoon, correctionPending, isDocuments }) => {
   if (stackWaits(stack, tasks)) return "a session may move its stack";
   if (stack.some(correctionPending)) return "a correction of its stack comes first";
   if (stack.some(followsSoon)) return "its stack follows its base first";
-  return stackPlan(stack, fullVerdictOf).run === undefined ? undefined : FULL_CHECK_FIRST;
+  return stackPlan(stack, fullVerdictOf, isDocuments).run === undefined ? undefined : FULL_CHECK_FIRST;
 };
 
-/** The part of a stack the big tests are for: up to its highest branch that passes the full check. */
-export const testedPart = (stack, { fullVerdictOf }) => stack.slice(0, stack.map(fullVerdictOf).lastIndexOf("pass") + 1);
+/** The part of a stack the big tests are for: its code branches, up to the highest that passes the full check. */
+export const testedPart = (stack, { fullVerdictOf, isDocuments }) => {
+  const code = codeBranches(stack, isDocuments);
+  return code.slice(0, code.map(fullVerdictOf).lastIndexOf("pass") + 1);
+};
 
 const AS_FULL_CHECK = { passed: "pass", failed: "fail" };
 /**
- * CHK-D11: what the failures of a stack (its tested part) call for: { run }, the branch to run next, by halves as its full check
- * is traced (stackPlan); { fault }, the lowest that fails, once known; or {}, none fails. Up to its highest failure: a branch
- * added above it says nothing of it, and a pass above doesn't clear a branch that fails by itself. {} too when the branch the
+ * CHK-D11: what the failures of a stack, in its `tested` part (testedPart), call for: { run }, the branch to run next, by halves as
+ * its full check is traced (stackPlan); { fault }, the lowest that fails, once known; or {}, none fails. Up to its highest failure: a
+ * branch added above it says nothing of it, and a pass above doesn't clear a branch that fails by itself. {} too when the branch the
  * stack is built on, in no stack (its task is blocked), is known to fail and none passes since: the failure is that one's.
  */
-const suiteTrace = (stack, { suiteVerdictOf, failsBelow }) => {
-  const verdicts = stack.map(suiteVerdictOf);
-  const failing = stack.slice(0, verdicts.lastIndexOf("failed") + 1);
+const suiteTrace = (stack, tested, { suiteVerdictOf, failsBelow }) => {
+  const verdicts = tested.map(suiteVerdictOf);
+  const failing = tested.slice(0, verdicts.lastIndexOf("failed") + 1);
   if (failing.length === 0 || (failsBelow(stack[0]) && !verdicts.slice(0, failing.length).includes("passed"))) return {};
   const { run, fault } = stackPlan(failing, (id) => AS_FULL_CHECK[suiteVerdictOf(id)]);
   return run === undefined ? { fault } : { run };
@@ -81,10 +85,11 @@ const suiteTrace = (stack, { suiteVerdictOf, failsBelow }) => {
 export const suiteFaults = (view) => {
   const faultOf = (stack) => {
     if (whyWaits(stack, view) !== undefined) return undefined;
-    const { fault } = suiteTrace(testedPart(stack, view), view);
-    return fault === stack[0] && view.hasOpenBase(fault) ? undefined : fault;
+    const tested = testedPart(stack, view);
+    const { fault } = suiteTrace(stack, tested, view);
+    return fault === tested[0] && view.hasOpenBase(stack[0]) ? undefined : fault;
   };
-  return [...new Set(view.stacks.map(faultOf).filter((id) => id !== undefined))];
+  return [...new Set(checkedStacks(view.stacks, view.isDocuments).map(faultOf).filter((id) => id !== undefined))];
 };
 
 /**
@@ -93,18 +98,19 @@ export const suiteFaults = (view) => {
  * has its own run anyway.
  */
 export const wantedSuites = (view) => {
-  const { stacks, tasks, tips, when, suiteVerdictOf, fullVerdictOf } = view;
+  const { stacks, tasks, tips, when, suiteVerdictOf, fullVerdictOf, isDocuments } = view;
   const memberOf = (id) => ({ id, branch: tasks[id].branch, tip: tips.get(tasks[id].branch) });
   /** The runs of a stack, each the ids it covers. */
-  const runsOf = (tested, waits) => {
+  const runsOf = (stack, waits) => {
+    const tested = waits === undefined ? testedPart(stack, view) : codeBranches(stack, isDocuments);
     if (when === "branch") return tested.filter((id) => waits !== undefined || fullVerdictOf(id) === "pass").map((id) => [id]);
-    const traced = waits === undefined ? suiteTrace(tested, view).run : undefined;
+    const traced = waits === undefined ? suiteTrace(stack, tested, view).run : undefined;
     if (traced !== undefined) return [tested.slice(0, tested.indexOf(traced) + 1)];
     return when === "asked" || tested.length === 0 ? [] : [tested];
   };
-  const wanted = stacks.flatMap((stack) => {
+  const wanted = checkedStacks(stacks, isDocuments).flatMap((stack) => {
     const waits = whyWaits(stack, view);
-    return runsOf(waits === undefined ? testedPart(stack, view) : stack, waits)
+    return runsOf(stack, waits)
       .filter((ids) => suiteVerdictOf(ids.at(-1)) === undefined)
       .map((ids) => ({ ...memberOf(ids.at(-1)), covers: ids.map(memberOf), ...(waits === undefined ? {} : { waits }) }));
   });

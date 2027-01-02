@@ -7,6 +7,7 @@
 import { wasDelivered } from "./delivered.mjs";
 import { taskOfBranch } from "./follow.mjs";
 import { isRetired } from "./retire.mjs";
+import { checkedPart, checkedStacks, codeBranches } from "./stack-check.mjs";
 import { FULL_CHECK_FIRST, isPutOff, isSame, nextEntry, testedPart, whyWaits } from "./suite.mjs";
 
 /** How the requests' names start, in the director's folder: one file each, so that none replaces another. An .nbs- name: never committed. */
@@ -47,11 +48,14 @@ const whyGone = (branch, { tasks, merged }) => {
  * with `asked`, the request's time; or { why }, nothing. Its top alone says whether it lacks a pass; one that failed before the
  * request is run again.
  */
-const askedOf = (stack, request, view) => {
-  const { tasks, tips, records, suiteVerdictOf } = view;
-  const waits = whyWaits(stack, view);
-  const tested = waits === undefined ? testedPart(stack, view) : stack;
+const askedOf = (upToAsked, request, view) => {
+  const { tasks, tips, records, suiteVerdictOf, isDocuments } = view;
   const branchOf = (id) => tasks[id].branch;
+  // CHK-D13: the code below the documents asked for.
+  const stack = checkedPart(upToAsked, isDocuments);
+  if (stack.length === 0) return { why: `${branchOf(upToAsked.at(-1))}: documents only, no big tests are needed` };
+  const waits = whyWaits(stack, view);
+  const tested = waits === undefined ? testedPart(stack, view) : codeBranches(stack, isDocuments);
   if (tested.length === 0) return { why: `no branch of the stack of ${branchOf(stack.at(-1))} passes the full check` };
   const top = tested.at(-1);
   const verdict = suiteVerdictOf(top);
@@ -62,8 +66,8 @@ const askedOf = (stack, request, view) => {
 };
 
 /** The stacks a request is for, each up to the branch asked for, and the branches it is for in no stack. */
-const scopeOf = ({ branch }, { stacks, tasks, merged }) => {
-  if (branch === undefined) return { stacks, awaited: Object.values(tasks).filter((task) => comesBack(task, merged)).map((task) => task.branch) };
+const scopeOf = ({ branch }, { stacks, tasks, merged, isDocuments }) => {
+  if (branch === undefined) return { stacks: checkedStacks(stacks, isDocuments), awaited: Object.values(tasks).filter((task) => comesBack(task, merged)).map((task) => task.branch) };
   // Under two tops, the same stack up to it.
   const stack = stacks.find((ids) => ids.some((id) => tasks[id].branch === branch));
   return stack === undefined ? { stacks: [], awaited: [branch] } : { stacks: [stack.slice(0, stack.findIndex((id) => tasks[id].branch === branch) + 1)], awaited: [] };

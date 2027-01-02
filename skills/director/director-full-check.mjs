@@ -1,6 +1,7 @@
 // nbs-director full-check (spec docs/specs/CHK-full-checks.md, CHK-R4, CHK-D6): a session's full check, run as the loop runs
 // its own: the project's fullCheckCommand, in a clean copy of HEAD, from the checkout or a worktree of it. A pass is
-// recorded for that commit in the director's folder, where the loop reuses it at the delivery.
+// recorded for that commit in the director's folder, where the loop reuses it at the delivery. On a task's branch that changes
+// only documents, the light check, checkCommand, is what the loop runs and what runs here (CHK-D13).
 // Exit: the command's own status (0 passed, 75 its environment failed); 1 when it was cut off, could not run, or left the
 // copy at another commit; 2 when nothing ran (usage, settings, no project, another run in this checkout).
 import { spawnSync } from "node:child_process";
@@ -15,6 +16,7 @@ import { checksHold } from "./lib/full-check.mjs";
 import { git } from "./lib/git.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { parseSettings } from "./lib/settings.mjs";
+import { checkNeeded } from "./lib/stack-read.mjs";
 
 const USAGE = "usage: nbs-director full-check (no argument, in the project's checkout or a worktree of it)";
 const HOUR_MS = 3_600_000;
@@ -45,6 +47,22 @@ const readSettings = (folder) => {
   const hold = checksHold(parsed.settings);
   if (hold) throw new NothingRan(hold.reason);
   return parsed.settings;
+};
+
+/** CHK-D13: the task's base, as the loop wrote it before the session; null outside a task, or when its file can't be read. */
+const taskBase = (folder) => {
+  try {
+    const { base } = JSON.parse(readFileSync(join(folder, "tasks", `${process.env.DIRECTOR_TASK}.json`), "utf8"));
+    return base ?? "main";
+  } catch {
+    return null;
+  }
+};
+
+/** CHK-D13: the check this commit needs, as the loop judges it (checkNeeded); the full one when its base isn't known. */
+const neededHere = (folder, checkout, commit, settings) => {
+  const base = taskBase(folder);
+  return base === null ? { level: "full", settings } : checkNeeded(checkout, settings, { base, commit });
 };
 
 /** The loop's own check has none of the session's DIRECTOR_* variables: neither has this one. */
@@ -83,8 +101,11 @@ const main = (args) => {
   if (args.length > 0) throw new NothingRan(USAGE);
   const checkout = gitOrStop("rev-parse", "--show-toplevel");
   const folder = directorFolder();
-  const settings = readSettings(folder);
+  const projectSettings = readSettings(folder);
   const commit = gitOrStop("rev-parse", "--verify", "HEAD");
+  const { level, settings } = neededHere(folder, checkout, commit, projectSettings);
+  const name = level === "documents" ? "light check" : "full check";
+  if (level === "documents") console.log("documents only: the light check is the one this branch needs");
   if (git(checkout, "status", "--porcelain").out) console.error("uncommitted changes here are not in what is checked: the last commit only");
   lockCheckout(checkout);
   const pass = join(folder, checkPassPath(commit));
@@ -94,18 +115,18 @@ const main = (args) => {
   // Again: another checkout at the same commit, under its own lock, may have recorded one meanwhile.
   if (status !== 0 || moved) rmSync(pass, { force: true });
   if (status !== 0) {
-    console.error(`the full check failed (exit ${status}) at ${commit.slice(0, 12)}`);
+    console.error(`the ${name} failed (exit ${status}) at ${commit.slice(0, 12)}`);
     // DIR-D25: a pass alone on the same commit tells the loop that the VM can't run them together.
     if (beside) console.error("another full check ran beside this one: once it has ended, run it again on this commit before you change anything (give the other one a few minutes to end)");
     return status;
   }
   if (moved) {
-    console.error(`the full check passed, but its copy is no longer at ${commit.slice(0, 12)}: not recorded`);
+    console.error(`the ${name} passed, but its copy is no longer at ${commit.slice(0, 12)}: not recorded`);
     return 1;
   }
   mkdirSync(join(folder, CHECK_PASSES), { recursive: true });
   writeWhole(folder, pass, checkPassText({ commit, command: settings.fullCheckCommand, at: new Date(), durationMs }));
-  console.log(`the full check passed at ${commit.slice(0, 12)}: recorded for the loop`);
+  console.log(`the ${name} passed at ${commit.slice(0, 12)}: recorded for the loop`);
   return 0;
 };
 

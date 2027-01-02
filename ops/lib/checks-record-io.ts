@@ -6,7 +6,7 @@ import { readPlainFile } from "./host.mjs";
 import { branchRefusal } from "./pr-plan.mjs";
 import { RECORD_MAX, parseChecksRecord } from "./review-report-plan.mjs";
 
-export type ChecksRecord = { sha: string; result: "pass" | "fail"; kind: string; level: "full" | "light"; at: string; log: string; error?: undefined };
+export type ChecksRecord = { sha: string; result: "pass" | "fail"; kind: string; level: "full" | "documents" | "light"; at: string; log: string; error?: undefined };
 
 const lstatOrNull = (path: string) => {
   try {
