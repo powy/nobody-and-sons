@@ -18,6 +18,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   reuseFullCheck: true,
   // CHK-D7: how many times the loop runs a full check that fails, at most: 2 (a pass at the second is said flaky), or 1.
   fullCheckRuns: 2,
+  // CHK-R2, CHK-D10: the shell command of the project's big tests, never run two at a time; null: none. When they enter their
+  // queue by themselves (SUITE_WHEN), and the hours a run may take, its second run included.
+  suiteCommand: null,
+  suiteWhen: "stack",
+  suiteHours: 2,
   // CUT-R6: the shell command of the general review by another model, given to each session with its branch's base after
   // it (CUT-D22); null: no general review.
   generalReviewCommand: null,
@@ -56,6 +61,11 @@ const isModel = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9.
 /** AGC-R9: the effort levels of `claude --effort`. */
 export const EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
 const isEffort = (value) => EFFORTS.includes(value);
+/**
+ * CHK-D10: what enters the big tests' queue: a stack's top, once for the stack (`idle`: run only when no task can start), every
+ * delivered branch, or nothing by itself.
+ */
+const SUITE_WHEN = ["stack", "branch", "idle", "asked"];
 const MODEL = { check: isModel, expected: "a model alias or full name (letters, digits, . _ -), e.g. opus or claude-opus-5-5" };
 const EFFORT = { check: isEffort, expected: `one of ${EFFORTS.join(", ")}` };
 
@@ -71,6 +81,9 @@ const TOP_KEYS = {
   fullCheckCommand: { check: isCommandOrNull, expected: "a shell command, or null (null holds the gate: \"true\" says there is nothing to run)" },
   reuseFullCheck: { check: isBoolean, expected: "true or false" },
   fullCheckRuns: { check: (value) => value === 1 || value === 2, expected: "1 or 2" },
+  suiteCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
+  suiteWhen: { check: (value) => SUITE_WHEN.includes(value), expected: `one of ${SUITE_WHEN.join(", ")}` },
+  suiteHours: { check: isPositive, expected: "a number above 0" },
   generalReviewCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   directorModel: MODEL,
   directorEffort: EFFORT,
