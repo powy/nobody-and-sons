@@ -30,7 +30,7 @@ export const readBranchChecks = (config: object, project: string, branches: Arra
  */
 export const readVmWork = (config: object, project: string, branches: string[]): VmWorkFacts => {
   const { staging, state } = workspacePaths(config, project);
-  const read: { tasks: TaskState[]; notes: string[] } = readTasks(join(state, "tasks"));
+  const read: { tasks: TaskState[]; notes: string[] } = readTasks(state);
   const tasks = read.tasks.filter(({ branch }) => branches.includes(branch));
   const merged = new Set(mergedTasks(staging, tasks));
   const corrections = join(state, "corrections");

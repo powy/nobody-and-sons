@@ -112,7 +112,7 @@ const workOf = ({ state, upkeep, impact, merged }: Record<string, unknown>, last
 };
 const TASK_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
-/** REV-R2, R4: a task state file (DIR-R11, with S1's tip and base) read; {error} when it isn't one. */
+/** REV-R2, R4: a task state file (DIR-R11, with S1's tip and base), its delivered record over it (ROL-R4, viewSource), read; {error} when it isn't one. */
 export const parseTaskState = (source: string): (TaskState & { error?: undefined }) | { error: string } => {
   let value: unknown;
   try {
@@ -135,7 +135,8 @@ export const parseTaskState = (source: string): (TaskState & { error?: undefined
     question: text(fields.question),
     tip: typeof fields.tip === "string" ? fields.tip : null,
     base: text(fields.base) || null,
-    pushedAt: last && typeof last === "object" && text(last.endedAt) ? text(last.endedAt) : null,
+    // ROL-R4: the delivered record's, once there is one: a correction is then no attempt of the task.
+    pushedAt: text(fields.pushedAt) || (last && typeof last === "object" && text(last.endedAt) ? text(last.endedAt) : null),
     // DIR-D23: the review time the session gave with its done answer; its first line, as the loop keeps it.
     reviewTime: text(fields.reviewTime).trim().split(/\r?\n/)[0].trim() || null,
     // FLW-S2: kept only as a full commit id; anything else is left out (the tip then stands for it).

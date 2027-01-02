@@ -7,6 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { readChecksRecord } from "./checks-record-io.ts";
+import { blockedQuestion, parseDeliveredRecord, viewSource } from "./delivered-record.ts";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { backupUrlFor, correctionLines, keyBranch, listedCorrectionKeys, newRecordKeys, notFollowingLines, oneLine, parsePrepared, parsePreparedCorrections, parsePreparedResolutions, parsePreparedSuggestions, preparedText, progressItems, readiness, recordKeys, reportText } from "./review-report-plan.mjs";
 import { reportCounts } from "./prepare-review.ts";
@@ -180,31 +181,50 @@ const readCopyFile = (path) => {
   return read.tooBig ? { error: "not read: over 64 KiB" } : { text: read.text };
 };
 
+const notReadNote = (file, error) => `${file} ${error.startsWith("not read") ? error : `not read: ${error}`}`;
+
+/** ROL-R4: a task's delivered record: {record} (null: it has none), or {record: null, error} when it can't be read. */
+const readDelivered = (path, id) => {
+  const read = readCopyFile(path);
+  if (!read) return { record: null };
+  return { record: null, ...(read.error ? { error: read.error } : parseDeliveredRecord(read.text, id)) };
+};
+
 /**
  * REV-R2: the task state files of the copy (tasks/<id>.json, not the sessions' outcome files), at most RECORDS_MAX;
  * one whose id isn't its file's name is not read (its review document is never looked for).
- * @param {string} tasksDir
+ * ROL-R4: each with its delivered record over it; `records`: those records, by task id. One that can't be read is
+ * noted, and its task file read alone.
+ * @param {string} state the director's folder in the copy
  * @param {(text: string) => any} [parse] a file's text to {id, ...} or {error} (nbs report times reads other fields)
  */
-export const readTasks = (tasksDir, parse = parseTaskState) => {
+export const readTasks = (state, parse = parseTaskState) => {
+  const tasksDir = join(state, "tasks");
+  const deliveredDir = join(state, "delivered");
+  const changedAt = (name) => Math.max(...[tasksDir, deliveredDir].map((dir) => lstatOrNull(join(dir, name))?.mtimeMs ?? 0));
   // Review: task files are never deleted, so past the cap the newest are read (by time changed, then name), and the
-  // others named: a waiting branch or a question is never dropped for its name.
+  // others named: a waiting branch or a question is never dropped for its name. ROL-R4: a delivered task's file no
+  // longer changes, its record does.
   const names = listOrEmpty(tasksDir)
     .filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"))
-    .map((name) => ({ name, at: lstatOrNull(join(tasksDir, name))?.mtimeMs ?? 0 }))
+    .map((name) => ({ name, at: changedAt(name) }))
     .sort((a, b) => b.at - a.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .map((entry) => entry.name);
   const skipped = names.slice(RECORDS_MAX).sort();
   const notes = skipped.length ? [`${skipped.length} older task files not read (over ${RECORDS_MAX}): ${skipped.slice(0, 10).map((name) => `tasks/${name}`).join(", ")}${skipped.length > 10 ? ", …" : ""}`] : [];
   const tasks = [];
+  const records = new Map();
   for (const name of names.slice(0, RECORDS_MAX)) {
     const read = readCopyFile(join(tasksDir, name));
-    const task = !read ? null : read.error ? { error: read.error } : parse(read.text);
+    const { record, error } = readDelivered(join(deliveredDir, name), name.slice(0, -".json".length));
+    if (error) notes.push(notReadNote(`delivered/${name}`, error));
+    const task = !read ? null : read.error ? { error: read.error } : parse(viewSource(read.text, record));
     const named = task && !task.error && `${task.id}.json` !== name ? { error: "not read: its id is not its file's name" } : task;
-    if (named?.error) notes.push(`tasks/${name} ${named.error.startsWith("not read") ? named.error : `not read: ${named.error}`}`);
+    if (named?.error) notes.push(notReadNote(`tasks/${name}`, named.error));
     else if (named) tasks.push(named);
+    if (named && !named.error && record) records.set(named.id, record);
   }
-  return { tasks, notes };
+  return { tasks, notes, records };
 };
 
 /**
@@ -228,7 +248,8 @@ const mergedBranches = (staging, tasks) => new Set(mergedTasks(staging, tasks).m
  * follow their base.
  */
 const loopFacts = (paths, entries, listed, listedCorrections) => {
-  const { tasks, notes } = readTasks(join(paths.state, "tasks"));
+  const { tasks, notes, records } = readTasks(paths.state);
+  const fileOf = (id, inRecord) => `${inRecord ? "delivered" : "tasks"}/${id}.json`;
   const waiting = reviewOrder(
     waitingTasks(tasks, { merged: mergedBranches(paths.staging, tasks) }).map((task) => {
       const document = `reviews/${task.id}.md`;
@@ -245,7 +266,7 @@ const loopFacts = (paths, entries, listed, listedCorrections) => {
         document,
         documentProblem,
         reviewTime: fromState ? task.reviewTime : facts.reviewTime,
-        reviewTimeWhere: fromState ? `tasks/${task.id}.json` : document,
+        reviewTimeWhere: fromState ? fileOf(task.id, records.has(task.id)) : document,
         decisions: facts.decisions,
         checks: entries.find((entry) => entry.name === task.branch),
       };
@@ -262,7 +283,7 @@ const loopFacts = (paths, entries, listed, listedCorrections) => {
     statusNotes.push("status.json not read: not JSON");
   }
   const settle = settleList({
-    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question, where: `tasks/${task.id}.json` })),
+    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question, where: fileOf(task.id, records.has(task.id) && blockedQuestion(records.get(task.id)) === task.question) })),
     decisions: waiting.flatMap((entry) => entry.decisions.map((decision) => ({ branch: entry.branch, decision, where: entry.document }))),
     suggestions: newSuggestions(suggestionLines(suggestionsRead?.text ?? ""), listed),
     status,

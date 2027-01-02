@@ -43,7 +43,8 @@ export const run: CommandRun = async ({ config, commandLine, say, complain }) =>
     complain(`Cannot continue: "${project}" is not ${found.stop}`);
     return 1;
   }
-  const folder = join(workspacePaths(config, project).state, "tasks");
+  const { state } = workspacePaths(config, project);
+  const folder = join(state, "tasks");
   try {
     // readTasks takes a folder it can't list for an empty one: said here instead.
     readdirSync(folder);
@@ -52,7 +53,7 @@ export const run: CommandRun = async ({ config, commandLine, say, complain }) =>
     complain(`Cannot continue: no task files of ${project} read at ${folder}: ${missing ? "the hourly copy hasn't brought any yet" : oneLine(error)}`);
     return 1;
   }
-  const { tasks, notes }: { tasks: TaskTimes[]; notes: string[] } = readTasks(folder, parseTaskTimes);
+  const { tasks, notes }: { tasks: TaskTimes[]; notes: string[] } = readTasks(state, parseTaskTimes);
   const since = typeof commandLine.since === "string" ? commandLine.since : null;
   const times = timesReport({ project, since, tasks, notes: notes.map((note) => oneLine(note)) });
   if (commandLine.json) say(JSON.stringify(times, null, 2));
