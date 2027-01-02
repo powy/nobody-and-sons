@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { checksHold, escapeControl, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, unsetVerdict, throughNote } from "./full-check.mjs";
 import { upkeepPrompt } from "./upkeep.mjs";
 import { impactPrompt } from "./impact.mjs";
+import { endAttempt } from "./tasks.mjs";
 
 test("CHK-R3: an unset fullCheckCommand holds the gate; any command, \"true\" included, doesn't", () => {
   assert.equal(checksHold({ fullCheckCommand: null }).limit, "checks");
@@ -54,6 +55,18 @@ test("CHK-R5: the retry's prompt names the failing command, the log and the tail
   assert.equal(lastCheckText({ attempts: [{ check: { command: "old", log: "/l/1", tail: "older" } }, { result: "failed" }] }), "", "an older failure is not the last one");
   assert.equal(lastCheckText({ attempts: [{ result: "failed" }] }), "");
   assert.equal(lastCheckText(undefined), "");
+});
+
+test("CHK-R5, ROL-R16: an interruption between a failed check and its retry keeps the check's log and tail for it", () => {
+  const check = { command: "npm run full", log: "/l/1", tail: "expected 1, got 2" };
+  const now = new Date("2027-01-02T10:00:00Z");
+  const end = (task, ended) => endAttempt({ ...task, attempts: [...task.attempts, { session: "s" }] }, { now, reason: "r", ...ended }, 9);
+  const failed = end({ attempts: [] }, { result: "failed", check });
+  const notResumed = end(end(failed, { result: "interrupted", sessionId: "x" }), { result: "interrupted", notResumed: true });
+  assert.match(lastCheckText(notResumed), /\/l\/1[^]*expected 1, got 2/);
+  const failedOtherwise = end(notResumed, { result: "failed" });
+  assert.equal(lastCheckText(failedOtherwise), "");
+  assert.ok(failedOtherwise.attempts.every((attempt) => attempt.check === undefined));
 });
 
 test("CHK-R8: the prompts name the full command, slow suites included", () => {

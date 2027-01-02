@@ -90,13 +90,15 @@ const FAILED = "failed";
 
 /** DIR-R11: the task once its running attempt ended; failed attempts beyond maxAttempts block it with a question. */
 // DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
-// CHK-R5: `check` ({ command, log, tail }, and firstLog after a second run, CHK-D7) of a failed full check stays on the attempt, for the retry's prompt.
+// CHK-R5: `check` ({ command, log, tail }, and firstLog after a second run, CHK-D7) of a failed full check stays on the attempt, for the retry's prompt: an interruption in between keeps it (ROL-R16).
 // ROL-R16: an interrupted attempt keeps `sessionId`, which its session is resumed by, or `notResumed` when it couldn't be.
 // ROL-R7: an attempt that blocks the task keeps `failedOn`, its "check" or a "question" (by default: a failed full check is the
 // former, anything else the latter), and, for a check, `checked`: { tip, baseTip, reviewTime?, generalReview? }, the commit it ran on,
 // the base's tip that commit held, and what the delivery would have recorded.
 export const endAttempt = (task, { now, result, reason, question, reviewTime, check, checked, failedOn = check && result === FAILED ? "check" : "question", sessionId, notResumed }, maxAttempts) => {
-  const attempts = [...task.attempts.slice(0, -1).map(({ check: _earlier, ...rest }) => rest), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}), ...(sessionId ? { sessionId } : {}), ...(notResumed ? { notResumed } : {}) }];
+  const earlier = task.attempts.slice(0, -1);
+  const kept = result === "interrupted" ? earlier : earlier.map(({ check: _dropped, ...rest }) => rest);
+  const attempts = [...kept, { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}), ...(sessionId ? { sessionId } : {}), ...(notResumed ? { notResumed } : {}) }];
   // FLW-R9, R10: a correction's failures are counted apart from the task's earlier ones (a fresh count).
   const failures = attempts.filter((attempt) => attempt.result === FAILED && attempt.correction === attempts.at(-1).correction);
   if (result === "done") {
