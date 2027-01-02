@@ -403,7 +403,7 @@ const blockOnCommitFailure = (paths, task, attempt, commitError) => {
   const where = attempt.checkout ?? paths.checkout;
   const reason = `the end-of-attempt commit failed: ${commitError}`;
   const blocked = endAttempt(task, { now: new Date(), result: "blocked", reason, question: `The loop could not commit what the session left in ${where} (${commitError}). The work is still there, uncommitted. What should change (free space, a hook, a lock) before the task is tried again?` }, 0);
-  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, blocked))) unsaved.set(task.id, blocked);
+  saveEnd(paths, { ended: blocked });
   console.log(`${task.id}: attempt ${blocked.attempts.length} blocked: ${reason}; the work stays in ${where}`);
   return blocked;
 };
@@ -644,16 +644,26 @@ const leaveDeliveredBranch = (paths, dryRun) => {
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
 // `signalled`: the tasks whose session got the stop's, or the correction's (`interruptedFor`, ROL-R16), SIGINT this
 // step: alive when it came, judged as such.
-// DSK-Q7: tasks whose ended state could not be written (a full disk): kept in memory, written again at the next step.
+// DSK-Q7: tasks whose end could not be written (a full disk), saveEnd's argument: kept in memory, written again at the next step.
 // Without it the next step would read "running" from the file and judge, check and push the same attempt again.
 // Kept in this process only: a restart meets the attempt again (a second full check; the same push changes nothing).
 const unsaved = new Map();
 
+/**
+ * An attempt's end written: the impacts that a correction (`correction`, its file; undefined: none) makes due, from `from`, the
+ * tip before it (FLW-R11), first: once the task says done, nothing would make them again. Kept in `unsaved` when it can't all be.
+ */
+const saveEnd = (paths, { ended, correction, from }) => {
+  const hasImpacts = correction === undefined || makeImpactsDue(paths, ended, correction, from);
+  if (hasImpacts && tryWrite(`${ended.id}: its task file`, () => writeTask(paths.tasks, ended))) unsaved.delete(ended.id);
+  else unsaved.set(ended.id, { ended, correction, from });
+};
+
 const settleRunning = (paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled = new Set() }) => {
   const kept = unsaved.get(task.id);
   if (kept && !dryRun) {
-    if (tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, kept))) unsaved.delete(task.id);
-    return kept;
+    saveEnd(paths, kept);
+    return kept.ended;
   }
   const attempt = task.attempts.at(-1);
   const sessionPath = join(paths.sessions, attempt.session);
@@ -695,9 +705,8 @@ const settleRunning = (paths, task, settings, { now, stopRequested, interruptedF
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
   const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
   const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
-  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) unsaved.set(task.id, ended);
   // FLW-R11: `task.tip`, the tip before the attempt, is where the correction's diff starts.
-  if (correctionEnds) makeImpactsDue(paths, ended, attempt.correction, task.tip);
+  saveEnd(paths, { ended, correction: correctionEnds ? attempt.correction : undefined, from: task.tip });
   tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200)));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
   return ended;
@@ -787,7 +796,7 @@ const endCorrection = (paths, task, file, result) => {
 };
 
 /**
- * FLW-R11: a correction of `task` (as written) ended done with a new tip (`from`: its tip before) makes an impact due on
+ * FLW-R11: a correction of `task` (as it ends) ended done with a new tip (`from`: its tip before) makes an impact due on
  * each done branch built on it; written here, committed with the task's end. Whether all were written.
  */
 const makeImpactsDue = (paths, task, file, from) => {

@@ -3534,6 +3534,32 @@ test("FLW-R11: an impact session that changes its branch: checked, pushed, its t
   assert.deepEqual(taskState(home, "a").corrections[0].propagated.map((entry) => [entry.task, entry.result, entry.tip]), [["b", "changed", tip], ["c", "unchanged", undefined]]);
 });
 
+test("FLW-R11, DSK-Q7: a correction whose impacts can't be written isn't ended before they are: none is lost", async () => {
+  const home = makeHome("impact-unwritten", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done", "correct"], settings: { fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "b"]);
+  const file = writeCorrection(home, "20261216T090000Z", "a");
+  const blocker = join(folder(home), "tasks", "b.json.tmp");
+  mkdirSync(blocker);
+  const { output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "1000" });
+  const waitOutput = async (condition, what) => {
+    for (let index = 0; index < 150 && !condition(); index += 1) await delay(100);
+    assert.ok(condition(), `${what}: ${output.stdout}${output.stderr}`);
+  };
+  try {
+    await waitOutput(() => output.stdout.split("b: its task file could not be written").length > 2, "tried at two steps");
+    assert.equal(fullChecksRan(home).length, 3, "a, b and the correction: not checked again at each step");
+    assert.equal(taskState(home, "a").state, "running", "a restart would end it again");
+    rmSync(blocker, { recursive: true });
+    await waitOutput(() => taskState(home, "a").state === "done", "ended once they are written");
+    const b = taskState(home, "b");
+    assert.deepEqual((b.impact ?? b.impacts[0]).corrections.map((entry) => entry.file), [file], "one impact, not two");
+  } finally {
+    rmSync(blocker, { recursive: true, force: true });
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    await within(exit, 20_000, "the loop's end");
+  }
+});
+
 test("FLW-R11: an impact session that moved a local branch: its change not pushed, the branch put back, said and recorded", () => {
   const { home } = correctedStack("impact-moves", { impactModes: ["change-moves", "unchanged"] });
   git(shop(home), "branch", "side", "origin/main");
