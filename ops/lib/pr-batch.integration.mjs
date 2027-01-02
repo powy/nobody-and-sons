@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkoutPath, instanceFolder, userStatePaths, workspacePaths } from "./layout.mjs";
 import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
+import { runApprove } from "./pr-approve-io.ts";
 import { runBatch } from "./pr-batch-io.mjs";
 import { runCheck } from "./pr-check-io.ts";
 import { runPrepare } from "./pr-prepare-io.ts";
@@ -2118,4 +2119,109 @@ test("SND-R10: nbs pr --retitle itself: without a terminal nothing is edited, bu
   const missing = nbs("pr", p.project, "--retitle", "feat/nothere");
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /^Cannot continue: the mailbox has no branch feat\/nothere/);
+});
+
+// SND-R3, SND-R5: the suite's records of the state copy, when the project's settings name a suite.
+
+const SUITE_NAMED = JSON.stringify({ suiteCommand: "npm run e2e" });
+/** The settings and the suite's records, as the hourly copy brings them: each branch passed at its tip, with its fields. */
+const suitesOf = (p, records, settings = SUITE_NAMED) => {
+  mkdirSync(join(p.paths.state, "suites"), { recursive: true });
+  writeFileSync(join(p.paths.state, "settings.json"), settings);
+  for (const [branch, fields] of Object.entries(records)) {
+    const path = join(p.paths.state, "suites", `${branch}.json`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ sha: fields.sha ?? tipOf(p, branch), state: "passed", at: minutesAgo(12).toISOString(), ...fields }));
+  }
+};
+const suiteSaid = (said) => said.filter((line) => line.startsWith("  suite: "));
+
+test("SND-R5: of two branches whose full check passed, --ready sends the one the suite passed, and says how to ask for it for the other", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  for (const name of ["feat/cart", "fix/menu"]) recordOf(p, name);
+  suitesOf(p, { "feat/cart": {}, "fix/menu": { state: "failed" } });
+  assert.deepEqual(suiteSaid(checking(p, []).said), ["  suite: passed (12 min ago)", "  suite: failed (12 min ago)"]);
+  const { ok, error, asked } = readying(p);
+  assert.equal(ok, true, error);
+  assert.deepEqual(asked[0].slice(0, 2), ["  left out, not ready:", `    fix/menu: no suite passed at its tip (suite: failed (12 min ago); to ask for it: nbs director suite ${p.project} fix/menu)`]);
+  assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart"]);
+});
+
+test("SND-R3, SND-D2: a named branch is sent whatever its suite says, after an approval that names it and no other", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  for (const name of ["feat/cart", "fix/menu"]) recordOf(p, name);
+  suitesOf(p, { "feat/cart": {}, "fix/menu": { state: "failed" } });
+  copiedAt(p, minutesAgo(5));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(user.asked[0].slice(-3, -1), ["  sent without the suite passed at its tip (the state copy is 5 min old):", "    fix/menu: failed (12 min ago)"]);
+  assert.equal(creates(p).length, 2);
+});
+
+test("SND-R3: a suite's record that can't be read, or is a link, is a suite not run, and keeps its branch out of --ready", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const notRun = (words) => {
+    assert.match(suiteSaid(checking(p, []).said).join("\n"), words);
+    assert.equal(readying(p).asked.length, 0);
+  };
+  suitesOf(p, { "feat/cart": { state: "maybe" } });
+  notRun(/^ {2}suite: not run \(record unreadable: [^\n]+\)$/);
+  const path = join(p.paths.state, "suites/feat/cart.json");
+  suitesOf(p, { "feat/cart": {}, "feat/elsewhere": { sha: tipOf(p, "feat/cart") } });
+  rmSync(path);
+  symlinkSync("elsewhere.json", path);
+  notRun(/^ {2}suite: not run$/);
+  // Settings too big to be read, beside a suites folder: a suite may be named, so none passed.
+  suitesOf(p, {}, `{"padding": "${"x".repeat(70_000)}"}`);
+  notRun(/^ {2}suite: not run$/);
+  // Nor when the copy lacks them: the loop made that folder after it had read them.
+  rmSync(join(p.paths.state, "settings.json"));
+  notRun(/^ {2}suite: not run$/);
+});
+
+test("SND-R5: a project that names no suite, or whose loop made no suites folder, is sent as before; a link there isn't followed", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const nothingSaid = () => {
+    assert.deepEqual(suiteSaid(checking(p, ["feat/cart"]).said), []);
+    const { asked } = readying(p, false);
+    assert.equal(asked.length, 1);
+    assert.doesNotMatch(asked[0].join("\n"), /suite/);
+  };
+  mkdirSync(p.paths.state, { recursive: true });
+  writeFileSync(join(p.paths.state, "settings.json"), SUITE_NAMED);
+  nothingSaid();
+  const aside = join(p.tools, "suites");
+  mkdirSync(aside);
+  symlinkSync(aside, join(p.paths.state, "suites"));
+  nothingSaid();
+  rmSync(join(p.paths.state, "suites"));
+  suitesOf(p, { "feat/cart": { state: "failed" } }, "{}");
+  nothingSaid();
+});
+
+test("SND-R7: --approve says the suite the plan said, and refuses the plan when it failed since", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  suitesOf(p, {});
+  const { ok, error, said, digest, plan } = preparing(p, ["feat/cart"]);
+  assert.equal(ok, true, error);
+  assert.deepEqual(plan.branches[0].suite, { state: "none", at: null, corrections: null });
+  assert.ok(said.includes("    feat/cart: not run"), said.join("\n"));
+  suitesOf(p, { "feat/cart": { state: "failed" } });
+  const approving = () => {
+    const lines = [];
+    return { ...runApprove(config, p.project, digest, { ...p.options, say: (line) => lines.push(line) }), lines };
+  };
+  assert.match(approving().error, /feat\/cart's suite changed since the plan: not run then, failed now/);
+  assert.equal(creates(p).length, 0);
+  rmSync(join(p.paths.state, "suites/feat/cart.json"));
+  const sent = approving();
+  assert.equal(sent.ok, true, sent.error);
+  assert.ok(sent.lines.includes("    feat/cart: not run"), sent.lines.join("\n"));
+  assert.equal(creates(p).length, 1);
 });

@@ -8,7 +8,7 @@ export const pr: CommandModule = {
   usage: [
     "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
     "  pr <project> --check [<branch>...] [--json]  what is known of these branches, or of every branch of the mailbox not in main (problems, checks, work in the VM, conflicts), and whether each is ready: sends nothing, asks nothing, needs no terminal (--json: one JSON document, the notes on standard error)",
-    "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, no conflict with main or the branches before it, a base that is main, ready too or in an open PR",
+    "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip (the suite too, when the project's settings name one), no work waiting in its VM, no conflict with main or the branches before it, a base that is main, ready too or in an open PR",
     "  pr <project> <branch>...|--ready --prepare  the plan of that send, its problems checked, written under its digest: sends nothing, asks nothing, needs no terminal",
     "  pr <project> --approve <digest>          that plan, a send's or a retitle's, applied as it was shown, once, if nothing moved since and it is at most 30 minutes old: asks nothing, needs no terminal",
     "  pr <project> --retitle <branch> [--prepare]  the title and description of its open PR shown beside those its report gives now, then replaced, after one approval: pushes no commit (--prepare: the plan of it, for --approve)",

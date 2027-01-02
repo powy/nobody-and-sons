@@ -11,10 +11,12 @@ import { shownValue } from "./pr-problems-plan.ts";
 import { HOLDING_TIP } from "./pr-ready-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
 import type { Json, PlanEntry, PlannedBranch, PreparedPlan, RetitledBranch, SendPlan } from "./pr-send-plan.ts";
+import { parseDocumentSuite, suiteWords } from "./pr-suite-plan.ts";
+import type { BranchSuite } from "./pr-suite-plan.ts";
 import { isObject } from "./review-plan.ts";
 
 /** What a plan is compared with: the facts of a batch of its branches, read now. main: null when the mailbox has none. */
-export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" | "checks" | "vmWork"> & { main: string | null; entries: PlanEntry[] };
+export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" | "checks" | "suites" | "vmWork"> & { main: string | null; entries: PlanEntry[] };
 
 /** SND-Q1: how long a plan may be approved. */
 const LIFE_MINUTES = 30;
@@ -58,7 +60,10 @@ const parseBranch = (value: unknown): PlannedBranch | undefined => {
   if (typeof description !== "string" || description.length > PR_BODY_MAX) return undefined;
   if (pullRequest === undefined || basePullRequest === undefined) return undefined;
   if (!isChecksState(checks.state) || !isTextOrNull(checks.at) || !vmWork.every((text) => typeof text === "string")) return undefined;
-  return { branch, tip, base, title, description, pullRequest, basePullRequest, checks: { state: checks.state, at: checks.at }, vmWork, conflicts };
+  // No field: the project had no suite (SND-D21).
+  const suite = value.suite === undefined ? null : parseDocumentSuite(value.suite);
+  if (suite === undefined) return undefined;
+  return { branch, tip, base, title, description, pullRequest, basePullRequest, checks: { state: checks.state, at: checks.at }, ...(suite ? { suite } : {}), vmWork, conflicts };
 };
 
 /** SND-R10: the branch of a retitle's file; undefined when it lacks the pull request or the texts it replaces. */
@@ -148,8 +153,12 @@ const pullRequestDifferences = (branch: string, then: DocumentBranch["pullReques
   return head === then.head || held.includes(now.place) ? [] : [`${branch}'s pull request #${now.number} moved since the plan ${thenAndNow(short(then.head), short(head))}`];
 };
 
+/** SND-D21: a suite that says another thing than the plan did, unless it has passed since, or is no longer asked for. */
+const suiteDifferences = ({ branch, suite: then }: PlannedBranch, now: BranchSuite | undefined): string[] =>
+  !now || now.state === "passed" || now.state === then?.state ? [] : [`${branch}'s suite changed since the plan: ${then ? suiteWords(then) : "none named"} then, ${suiteWords(now)} now`];
+
 /** What changed of one branch of the plan. inPlan: the branches that go with it. */
-const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pullRequests, checks, vmWork }: PresentState, inPlan: Set<string>): string[] => {
+const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pullRequests, checks, suites, vmWork }: PresentState, inPlan: Set<string>): string[] => {
   const { branch } = planned;
   if (nothing.some(({ name }) => name === branch)) return [`${branch} is in main now`];
   const entry = entries.find(({ name }) => name === branch);
@@ -164,6 +173,7 @@ const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pul
     // PRM-D21: a base's pull request must hold the base's tip, or the new one would show commits that aren't the branch's.
     ...(sameBase && !inPlan.has(planned.base) ? pullRequestDifferences(planned.base, planned.basePullRequest, pullRequests.get(planned.base), HOLDING_TIP) : []),
     ...(checksNow === planned.checks.state || checksNow === "full-pass" ? [] : [`${branch}'s checks changed since the plan: ${CHECKS_WORDS[planned.checks.state]} then, ${CHECKS_WORDS[checksNow]} now`]),
+    ...suiteDifferences(planned, suites?.get(branch)),
     ...(vmWork.get(branch) ?? []).filter(({ text }) => !planned.vmWork.includes(text)).map(({ text }) => `${branch}'s work in its VM changed since the plan: ${shownValue(text)}`),
   ];
 };

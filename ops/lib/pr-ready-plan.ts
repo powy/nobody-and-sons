@@ -5,6 +5,7 @@ import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import { conflictDetail, conflictReason } from "./pr-conflicts-plan.ts";
 import { newestPr } from "./pr-merged-plan.mjs";
 import { counted, problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
+import { askForSuite, lacksSuitePass, suiteText } from "./pr-suite-plan.ts";
 
 /**
  * The last pull request of a branch without an open one. end: closed without a merge; merged, its head not in the
@@ -83,13 +84,14 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
     return base === "main" || (judged && !reasonsOf(judged).length) ? null : baseRefusal(base, pullRequests.get(base));
   };
   // A base is an ancestor of its branch: going from base to base always ends at main or at a branch not in the list.
-  const reasonsOf = ({ branch, base, problems, checks, vmWork, unmergeable, inMain }: BranchToJudge): string[] => {
+  const reasonsOf = ({ branch, base, problems, checks, suite, vmWork, unmergeable, inMain }: BranchToJudge): string[] => {
     if (inMain) return ["its tip is already in main"];
     const found = realProblems(problems).length;
     if (found) return [counted(found, "problem", "problems")];
     const [open, last] = [pullRequests.get(branch), lastPullRequests.get(branch)];
     return [
       checks?.state === "full-pass" ? null : "no full check at its tip",
+      lacksSuitePass(suite) ? "no suite passed at its tip" : null,
       vmWork.some(({ moves }) => moves) ? "work waiting in its VM" : null,
       unmergeable ? conflictReason(unmergeable) : null,
       open ? openRefusal(open) : last ? endedRefusal(last) : null,
@@ -99,14 +101,18 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
   return new Map(branches.map((branch) => [branch.branch, reasonsOf(branch)]));
 };
 
-/** One branch left out: its reasons, with what its checks, its VM's work and its conflict say, then the first line of its first problem. */
-const leftOutBranch = ({ branch, notReady, checks, vmWork, unmergeable, problems }: CheckedBranch): string[] => {
+/**
+ * One branch left out: its reasons, with what its checks, its suite (and the line that asks for it), its VM's work and
+ * its conflict say, then the first line of its first problem.
+ */
+const leftOutBranch = (project: string, { branch, notReady, checks, suite, vmWork, unmergeable, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
+  const suiteNotPassed = lacksSuitePass(suite) && !problems.length ? ` (suite: ${suiteText(suite)}; to ask for it: ${askForSuite(project)} ${shownValue(branch)})` : "";
   const atWork = vmWork.length && !problems.length ? ` (vm: ${vmWork.map(({ text }) => text).join("; ")})` : "";
   const detail = unmergeable && !problems.length ? conflictDetail(unmergeable) : null;
   const conflict = detail === null ? "" : ` (${detail})`;
   const [first] = problemTexts([...realProblems(problems), ...problems]);
-  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${atWork}${conflict}`, ...(first === undefined ? [] : [`    ${first}`])];
+  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${suiteNotPassed}${atWork}${conflict}`, ...(first === undefined ? [] : [`    ${first}`])];
 };
 
 /**
@@ -117,15 +123,19 @@ export const leftOutLines = (project: string, branches: CheckedBranch[]): string
   const leftOut = branches.filter(({ notReady }) => notReady.length);
   if (!leftOut.length) return [];
   const cut = leftOut.some(({ problems }) => problemTexts(problems).length > 1);
-  return ["  left out, not ready:", ...leftOut.flatMap(leftOutBranch), ...(cut ? [`    nbs pr ${project} --check says the rest of these problems`] : [])];
+  return ["  left out, not ready:", ...leftOut.flatMap((branch) => leftOutBranch(project, branch)), ...(cut ? [`    nbs pr ${project} --check says the rest of these problems`] : [])];
 };
 
 /** SND-R5: what the approval says of the choice: how old the records it was made from are. */
 export const choiceLine = (copyAge: number | null): string => `  chosen by the checks records (${copyAgeText(copyAge)})`;
 
-/** SND-R5: the one line of a run that finds nothing ready. branches: those of the mailbox not in its main. */
+/**
+ * SND-R5: the one line of a run that finds nothing ready, with the command that asks for the suite when a branch lacks
+ * it. branches: those of the mailbox not in its main.
+ */
 export const nothingReadyLine = (project: string, branches: CheckedBranch[], copyAge: number | null): string => {
   if (!branches.length) return "every branch of the mailbox is in its main: nothing to send";
   const none = branches.length === 1 ? "the 1 branch not in main is not ready" : `none of the ${branches.length} branches not in main is ready`;
-  return `${none} (${copyAgeText(copyAge)}): nothing was pushed; nbs pr ${project} --check says why`;
+  const ask = branches.some(({ suite }) => lacksSuitePass(suite)) ? `; ${askForSuite(project)} asks for the suite` : "";
+  return `${none} (${copyAgeText(copyAge)}): nothing was pushed; nbs pr ${project} --check says why${ask}`;
 };

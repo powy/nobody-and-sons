@@ -3,6 +3,7 @@
 // Pure: state-copy-io.ts reads the state copy.
 import type { ChecksRecord } from "./checks-record-io.ts";
 import { shownValue } from "./pr-problems-plan.ts";
+import type { BranchSuite } from "./pr-suite-plan.ts";
 import { readiness } from "./review-report-plan.mjs";
 
 /** What a record that can be read says; without one, the state is none. */
@@ -17,8 +18,11 @@ export type BranchChecks =
   | { state: RecordState; at: string | null; age: number | null; missing?: undefined }
   | { state: "none"; at: null; age: null; missing: string };
 
-/** The checks of the branches to send, and the state copy's age in seconds (null: not known). */
-export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number | null };
+/**
+ * The checks of the branches to send, and the state copy's age in seconds (null: not known). suites: what the suite
+ * proved for each of them; absent when the project names none, or its loop doesn't know it.
+ */
+export type BranchRecordFacts = { checks: Map<string, BranchChecks>; copyAge: number | null; suites?: Map<string, BranchSuite> };
 
 /** SND-Q4: the age in seconds past which the state copy is stale: the hourly pass's period. */
 const STALE_AFTER_SECONDS = 3600;
@@ -58,7 +62,8 @@ const duration = (seconds: number): string => {
   return hours ? amount(hours, "h", minutes % 60, "min") : `${minutes} min`;
 };
 
-const recordAge = (age: number | null): string => {
+/** SND-R3: a record's age in words; null: its time isn't known. */
+export const recordAge = (age: number | null): string => {
   if (age === null) return "time unknown";
   return age < 0 ? "dated ahead of this host's clock" : `${duration(age)} ago`;
 };
@@ -81,7 +86,7 @@ export const copyAgeText = (copyAge: number | null): string =>
   copyAge === null ? "the state copy's age is not known" : `the state copy is ${duration(copyAge)} old${copyAge > STALE_AFTER_SECONDS ? ": stale" : ""}`;
 
 /** SND-R3, SND-D2: the approval's lines naming each of `names` without a full pass at its tip; none when all have one. */
-export const unprovenLines = (names: string[], { checks, copyAge }: ChecksFacts): string[] => {
+export const unprovenLines = (names: string[], { checks, copyAge }: BranchRecordFacts): string[] => {
   const unproven = names.flatMap((name) => {
     const found = checks.get(name);
     return found && found.state !== "full-pass" ? [`    ${shownValue(name)}: ${checksText(found)}`] : [];
