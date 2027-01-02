@@ -40,6 +40,7 @@ All are recorded in ROL-D30.
 ## Verification
 - While working, on the final code: the typecheck, the 2126 unit tests and the 169 integration tests of the readers, `nbs pr` and the copy filters passed.
 - Red tests: the arbiter approved them, with one assertion to add (a question cut in the report names the task file when it comes from there), which was added before the code.
+- A first full check failed on one of the new tests: two tasks that started together are listed by their files' dates, which its fixture left to chance. The fixture now sets them; the arbiter approved that change, which touches no assertion, and the file then passed 25 times in a row.
 - Review: no blocking finding, twelve minor ones once duplicates were merged. The arbiter accepted eleven and part of the twelfth: it kept the name `viewSource`, which the approved tests use. Two of them are answered by a note in the specs, the others by a fix. The reviewers did not read those fixes.
 - The project's full check runs on the branch's last commit, this report's.
 - No test-host test ran.
