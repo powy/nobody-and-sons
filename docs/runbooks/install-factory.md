@@ -79,6 +79,8 @@ Each branch of that list is `ready`, or says why not. `node ops/nbs.mjs pr <name
 
 With `--prepare` (`node ops/nbs.mjs pr <name> <branch>... --prepare`, or `--ready --prepare`) the same checks end with a plan instead of a question: it syncs `main`, shows what the approval would show, writes the plan to `<root>/nbs-instance/state/pr/<name>/plans/<digest>.json` and prints that path, then the digest on its last line (SND-R6). It pushes nothing and needs no terminal. The file holds each description whole, where the list shows its first lines. With a problem, or nothing to send, no plan is written. The next `--prepare` removes the plans older than a day.
 
+`node ops/nbs.mjs pr <name> --approve <digest>` then sends that plan, bases first, exactly as it is written, without a question or a terminal (SND-R7): giving the digest is the approval, so read the plan first. It sends nothing when the plan is more than 30 minutes old or was used, or when anything it showed has moved since (`main`, a branch, its base, its pull request, its checks); prepare it again then. If it stops half-way, it says what was sent, what wasn't, and the command that prepares the rest. Every send, by the terminal or by a digest, adds one line to `<root>/nbs-instance/state/pr/<name>/sent.jsonl`, which says how it was approved (SND-R11).
+
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
 The last run stops at the Claude login, which is done by hand once per VM (VM-R9):
