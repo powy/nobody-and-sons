@@ -24,7 +24,8 @@ const at = (name) => ${JSON.stringify(scratch)} + "/" + name;
 const args = process.argv.slice(2).join(" ");
 appendFileSync(at("calls"), args + "\\n");
 const answer = { "status --json": "status.json", "serve status --json": "serve.json", "debug prefs": "prefs.json" }[args];
-if (answer) { process.stdout.write(readFileSync(at(answer), "utf8")); process.exit(0); }
+// No process.exit here: it would cut a long answer short.
+if (answer) { process.stdout.write(readFileSync(at(answer), "utf8")); return; }
 if (existsSync(at("refuses"))) { console.error("Access denied: serve config denied"); process.exit(1); }
 if (existsSync(at("ignores"))) process.exit(0);
 writeFileSync(at("serve.json"), args.endsWith(" off") ? "{}" : JSON.stringify({ TCP: { 443: { HTTPS: true } }, Web: { "${NAME}:443": { Handlers: { "/": { Proxy: process.argv.at(-1) } } } } }));
