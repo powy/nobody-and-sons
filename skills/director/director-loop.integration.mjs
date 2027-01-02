@@ -5291,13 +5291,10 @@ const stackOfThree = (name, { modes, settings = {} }) => {
 };
 /** b's branch gets, in the mailbox, a change of a's own file, and c follows it: a's next correction conflicts with b. */
 const changeWorkAInB = (home) => {
-  const other = otherClone(home, "by-hand");
-  git(other, "switch", "-q", "feat/b");
-  commitFile(other, "work-a.txt", "b's own\n", "feat: b changes a's file");
-  git(other, "push", "-q", "origin", "feat/b");
+  pushByHand(home, "feat/b", "work-a.txt", "b's own\n");
   step(home);
   assert.ok(isAncestor(home, "feat/b", "feat/c"));
-  return other;
+  return join(home, "by-hand");
 };
 
 test("ROL-R6: two corrections on one stack, the upper one's check needs the lower's commit: the branch between gets it first, the upper passes at its first attempt", () => {
@@ -5429,10 +5426,7 @@ const freedByMain = (name, { modes, settings, before = () => {} }) => {
   const home = stackOfThree(name, { modes, settings: { checkCommand: "test ! -f broken.txt || test -f news.txt", ...settings } });
   writeFileSync(join(home, "upkeep.mode"), "blocked\n");
   before(home);
-  const other = otherClone(home, "by-hand");
-  git(other, "switch", "-q", "feat/a");
-  commitFile(other, "broken.txt", "x\n", "feat: a by hand");
-  git(other, "push", "-q", "origin", "feat/a");
+  pushByHand(home, "feat/a", "broken.txt", "x\n");
   step(home);
   settleUpkeep(home, "b");
   assert.equal(taskState(home, "b").notFollowing?.base, "feat/a");
@@ -5508,15 +5502,9 @@ test("ROL-R6, ROL-R16: a correction whose walk the corrector's worktree can't ma
   writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_THREE}- d: Alone\n`);
   step(home);
   waitFor(() => existsSync(join(shop(home), "half-d.txt")), "d's work");
-  const other = otherClone(home, "by-hand");
-  git(other, "switch", "-q", "feat/a");
-  commitFile(other, "more.txt", "x\n", "feat: a by hand");
-  git(other, "push", "-q", "origin", "feat/a");
+  pushByHand(home, "feat/a", "more.txt", "x\n");
   git(shop(home), "fetch", "-q");
-  git(shop(home), "worktree", "add", "-q", "--detach", corrector(home), "origin/main");
-  mkdirSync(join(corrector(home), "nested"));
-  git(join(corrector(home), "nested"), "init", "-q");
-  writeFileSync(join(corrector(home), "nested", "x"), "x\n");
+  blockCorrector(home);
   const file = writeCorrection(home, "20261227T090000Z", "c");
   step(home);
   assert.ok(isRunning(home, "d"), "not interrupted");
