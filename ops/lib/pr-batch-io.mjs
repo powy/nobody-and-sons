@@ -89,19 +89,11 @@ const sharedCommitProblems = (staging, { open, inMain, above }, below, toSend) =
  * lacks, they would show in the new PR.
  */
 const sentBaseRefusal = (config, project, refs, other, pr) => {
-  const prHead = pr.headRefOid;
-  const tip = refs.get(`${HEADS}${other}`);
-  if (!isOid(prHead)) return `gh gave no head commit for ${other}'s open PR #${pr.number}: nothing was pushed`;
-  if (prHead === tip) return null;
   // Review: GitHub's copy must hold the mailbox's tip. A head that neither repo holds can't be compared (PRM-D21's limit).
-  const git = repoHolding(config, project, prHead);
-  if (!git) return null;
-  if (git(["merge-base", "--is-ancestor", prHead, tip]).status === 0) {
-    return `${other} has commits its open PR #${pr.number} lacks: add ${other} to the batch (they go to its PR first), then run again (nothing was pushed)`;
-  }
-  if (git(["cat-file", "-e", `${tip}^{commit}`]).status === 0 && git(["merge-base", "--is-ancestor", tip, prHead]).status !== 0) {
-    return `${other}'s open PR #${pr.number} and the mailbox's ${other} each hold commits the other lacks: merge PR #${pr.number} on GitHub first, then run again (nothing was pushed)`;
-  }
+  const place = headPlace(config, project, pr.headRefOid, refs.get(`${HEADS}${other}`));
+  if (place === "unknown") return `gh gave no head commit for ${other}'s open PR #${pr.number}: nothing was pushed`;
+  if (place === "behind") return `${other} has commits its open PR #${pr.number} lacks: add ${other} to the batch (they go to its PR first), then run again (nothing was pushed)`;
+  if (place === "diverged") return `${other}'s open PR #${pr.number} and the mailbox's ${other} each hold commits the other lacks: merge PR #${pr.number} on GitHub first, then run again (nothing was pushed)`;
   return null;
 };
 
