@@ -2399,7 +2399,8 @@ test("CHK-D8: a check that is ended has the time to clean up, though its shell d
 });
 
 test("CHK-D8: a watcher that dies says nothing of the code: no verdict, what it ran is ended, tried again later", () => {
-  const command = `[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; echo $$ > "$HOME/check.pid"; kill -KILL $PPID; sleep 50`;
+  // A second first: the watcher tells the loop the check's process group just after starting it; dead before that, nothing could be ended.
+  const command = `[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; echo $$ > "$HOME/check.pid"; sleep 1; kill -KILL $PPID; sleep 50`;
   const home = makeHome("watcher-dies", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: command } });
   buildAll(home, ["a"]);
   moveMain(home, "news.txt", "main moved\n");
@@ -5891,7 +5892,8 @@ test("DIR-R16: a stop ends the proof at once: the earlier proof stays, and the r
 });
 
 test("DIR-R16: when the checks' runner dies, what it started is ended and the earlier proof stays", () => {
-  const command = 'sleep 40 & echo $! > "$HOME/child"; kill -9 $PPID; wait';
+  // A second first: the runner tells the loop the check's process group just after starting it; dead before that, nothing could be ended.
+  const command = 'sleep 40 & echo $! > "$HOME/child"; sleep 1; kill -9 $PPID; wait';
   const home = makeHome("prove-runner", { roadmap: "- stop\n", settings: { maxConcurrentTasks: 2, fullCheckCommand: command } });
   const before = proofsOf(home);
   askProof(home, 3);
