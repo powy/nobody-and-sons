@@ -151,7 +151,7 @@ System files, root-owned, mostly from the base image:
 | `<paths.root>/hourly.lock`, `<paths.root>/index/to-review.md` | `<root>/exchange/state/hourly.lock`, `…/index/to-review.md` |
 | the pool `libvirt.pool`: base images, VM disks, seeds, push keys, known_hosts | the pool `nbs` in `<root>/vms/` (`libvirt.pool` removed from the host file by the move) |
 | the user's checkouts, anywhere | `<root>/projects/<project>-ws/<project>/` |
-| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `<root>/nbs-instance/state/` (`meetings/` becomes `reviews/`, PRV-R9) |
+| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`, `ui/`) | `<root>/nbs-instance/state/` (`meetings/` becomes `reviews/`, PRV-R9) |
 | forced command `git-gate <project> <paths.root>` | `git-gate <project> <mailbox>` (WS-R7) |
 | hourly unit `ReadWritePaths=<paths.root>` | `ReadWritePaths=<root>/exchange` |
 | unchanged: `/var/lib/factory/{.ssh,git-shell-commands,vm-keys}`, `/etc/nbs/*`, `/opt/nbs/*`, the other units, the VM side | |
