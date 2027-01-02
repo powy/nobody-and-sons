@@ -21,5 +21,5 @@ export const mustLeaveBranch = (tasks, branch) => {
 export const unmergedCount = (tasks, isMerged) =>
   Object.values(tasks).filter((task) => (task.state === "done" || task.tip !== undefined) && !isRetired(task) && !isMerged(task)).length;
 
-/** ROL-R20: why no new roadmap item starts, as the status and the log say it, or null: below `limit`, or none set (undefined). */
-export const unmergedHold = (count, limit) => (limit === undefined || count < limit ? null : `${count} branch${count === 1 ? "" : "es"} unmerged (limit ${limit})`);
+/** ROL-R20: why no new roadmap item starts, as the status and the log say it, or null below `limit`. */
+export const unmergedHold = (count, limit) => (count < limit ? null : `${count} branch${count === 1 ? "" : "es"} unmerged (limit ${limit})`);

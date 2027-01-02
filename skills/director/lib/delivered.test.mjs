@@ -40,10 +40,9 @@ test("ROL-R20: a branch counts from its delivery to its merge, whatever a correc
   assert.equal(unmergedCount({}, inMain), 0);
 });
 
-test("ROL-R20: new items are held from the limit on, in words; never without a limit", () => {
+test("ROL-R20: new items are held from the limit on, in words", () => {
   assert.equal(unmergedHold(5, 6), null);
   assert.equal(unmergedHold(6, 6), "6 branches unmerged (limit 6)");
   assert.equal(unmergedHold(1, 1), "1 branch unmerged (limit 1)");
   assert.equal(unmergedHold(9, 6), "9 branches unmerged (limit 6)");
-  assert.equal(unmergedHold(99, undefined), null);
 });

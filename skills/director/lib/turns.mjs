@@ -65,7 +65,7 @@ const baseOf = (item, order, merged, items, tasks) => {
  * Why an item can't start now (a key of the counts), or null when it can. Its base: its parent's branch while the
  * parent is unmerged, else main.
  */
-const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, busy, order, newHeld }) => {
+const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, busy, order, newItemsHold }) => {
   const state = tasks[item.id]?.state;
   if (state === "done") return "done";
   if (state === "blocked") return "blocked";
@@ -80,7 +80,7 @@ const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, 
   if (chain.some((one) => tasks[one.id]?.state === "running")) return "running";
   if (busy.some((areas) => areasOverlap(item.areas, areas))) return "areas";
   // ROL-R20: a task already started isn't a new item.
-  if (newHeld !== null && tasks[item.id] === undefined) return "held";
+  if (newItemsHold !== null && tasks[item.id] === undefined) return "held";
   // CHK-D8: last, so that "check" says the check is all it waits for. A retry goes on: its branch holds its base already.
   if (tasks[item.id] === undefined && !merged.has(parent)) {
     if (failing.has(parent)) return "failing";
@@ -93,19 +93,19 @@ const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, 
  * REV-R5: the next task: { kind: "item", item, base, stack: { position, of, head } }, { kind: "stop", reason }, or
  * { kind: "none", why }. Options: slicesPerTurn, busy (the running tasks' areas, DIR-R6), specWaiting (ids of done
  * tasks whose branch is a spec waiting for approval, REV-R6), unchecked and failing (ids of done tasks whose refreshed
- * branch has no full check yet, or failed it, CHK-D8), newHeld (why no item that was never started may start, or null,
+ * branch has no full check yet, or failed it, CHK-D8), newItemsHold (why no item that was never started may start, or null,
  * ROL-R20). Only the items above the first stop item count (DIR-R15).
  * CHK-D8: an item that leaves a chain comes with `checkFirst`, the ids of the items whose stacks are checked before it
  * starts: the chain left, then the chains whose turn has come and that wait only for a check.
  */
-export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set(), unchecked = new Set(), failing = new Set(), newHeld = null }) => {
+export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set(), unchecked = new Set(), failing = new Set(), newItemsHold = null }) => {
   const stopAt = items.findIndex((item) => item.stop);
   const work = new Set((stopAt === -1 ? items : items.slice(0, stopAt)).map((item) => item.id));
   const order = orderOf(items);
   const chains = chainsOf(items);
   // Only the items above a stop item can start (DIR-R15); a chain keeps its whole length for the stack line.
   const open = chains.map((chain) => chain.filter((item) => work.has(item.id)));
-  const context = { tasks, merged, specWaiting, unchecked, failing, busy, order, newHeld };
+  const context = { tasks, merged, specWaiting, unchecked, failing, busy, order, newItemsHold };
   const skipped = { done: 0, blocked: 0, merge: 0, running: 0, areas: 0, held: 0, check: 0, failing: 0 };
   const waitsForCheck = new Set();
   const candidates = open.map((chain, index) => {
@@ -130,7 +130,7 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
     const areas = skipped.areas ? `, ${skipped.areas} waiting for a running task's areas` : "";
     const check = skipped.check ? `, ${skipped.check} waiting for a full check of the branch below` : "";
     const failed = skipped.failing ? `, ${skipped.failing} on a branch that failed its full check` : "";
-    const held = skipped.held ? `, ${skipped.held} held, ${newHeld}` : "";
+    const held = skipped.held ? `, ${skipped.held} held: ${newItemsHold}` : "";
     return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge or a spec's approval${running}${areas}${held}${check}${failed}` };
   }
   const item = candidates[choice];

@@ -204,25 +204,25 @@ const HELD = "2 branches unmerged (limit 2)";
 
 test("ROL-R20: with new items held, none starts, and the line says how many wait and why; a task already started is tried again, in any chain", () => {
   const tasks = tasksOf(task("x1", "done", 1), task("y", "done", 2));
-  const held = turn(roadmap, tasks, new Set(), { newHeld: HELD });
+  const held = turn(roadmap, tasks, new Set(), { newItemsHold: HELD });
   assert.equal(held.kind, "none");
   // x3 waits for x2: it is not one that could start.
-  assert.ok(held.why.includes(`2 held, ${HELD}`), held.why);
+  assert.ok(held.why.includes(`2 held: ${HELD}`), held.why);
   assert.equal(picked(turn(roadmap, tasks)), "z", "not held: the next item");
   const retried = { ...tasks, z: task("z", "waiting", 0) };
-  assert.equal(picked(turn(roadmap, retried, new Set(), { newHeld: HELD })), "z");
+  assert.equal(picked(turn(roadmap, retried, new Set(), { newItemsHold: HELD })), "z");
 });
 
 test("ROL-R20, DIR-R15: the limit, not the stop item below, is why an item above it doesn't start", () => {
   const items = [item("a"), item("b"), { stop: true, reason: "look at it" }, item("c")];
   const tasks = tasksOf(task("a", "done", 1));
-  assert.ok(turn(items, tasks, new Set(), { newHeld: HELD }).why?.includes(`1 held, ${HELD}`));
-  assert.equal(picked(turn(items, tasksOf(task("a", "done", 1), task("b", "done", 2)), new Set(), { newHeld: HELD })), "stop");
+  assert.ok(turn(items, tasks, new Set(), { newItemsHold: HELD }).why?.includes(`1 held: ${HELD}`));
+  assert.equal(picked(turn(items, tasksOf(task("a", "done", 1), task("b", "done", 2)), new Set(), { newItemsHold: HELD })), "stop");
 });
 
 test("ROL-R20, CHK-D8: an item held by the limit asks for no check of the branch below before it", () => {
   const tasks = tasksOf(task("x1", "done", 1));
-  const held = turn(roadmap.slice(0, 3), tasks, new Set(), { newHeld: HELD, unchecked: new Set(["x1"]) });
-  assert.ok(held.why.includes(`1 held, ${HELD}`), held.why);
+  const held = turn(roadmap.slice(0, 3), tasks, new Set(), { newItemsHold: HELD, unchecked: new Set(["x1"]) });
+  assert.ok(held.why.includes(`1 held: ${HELD}`), held.why);
   assert.doesNotMatch(held.why, /full check/);
 });
