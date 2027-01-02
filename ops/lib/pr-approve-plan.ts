@@ -5,6 +5,7 @@ import { documentPullRequest } from "./pr-check-plan.ts";
 import type { BatchFacts, DocumentBranch, HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import { CHECKS_WORDS, UTC_TIME } from "./pr-checks-plan.ts";
 import type { ChecksState } from "./pr-checks-plan.ts";
+import type { Conflict } from "./pr-conflicts-plan.ts";
 import { branchRefusal, isOid, PR_BODY_MAX, titleRefusal } from "./pr-plan.mjs";
 import { shownValue } from "./pr-problems-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
@@ -37,17 +38,26 @@ const parsePullRequest = (value: unknown): DocumentBranch["pullRequest"] | undef
   return { number, url, head };
 };
 
+const isConflict = (value: unknown): value is Conflict =>
+  isObject(value) &&
+  (value.with === null || value.with === "main" || isBranch(value.with)) &&
+  Array.isArray(value.files) &&
+  value.files.every((file) => typeof file === "string") &&
+  typeof value.more === "number" &&
+  Number.isSafeInteger(value.more) &&
+  value.more >= 0;
+
 /** A branch of a plan's file; undefined when a field isn't what --prepare writes. */
 const parseBranch = (value: unknown): PlannedBranch | undefined => {
-  if (!isObject(value) || !isObject(value.checks) || !Array.isArray(value.vmWork)) return undefined;
-  const { branch, tip, base, title, description, checks, vmWork } = value;
+  if (!isObject(value) || !isObject(value.checks) || !Array.isArray(value.vmWork) || !Array.isArray(value.conflicts) || !value.conflicts.every(isConflict)) return undefined;
+  const { branch, tip, base, title, description, checks, vmWork, conflicts } = value;
   const [pullRequest, basePullRequest] = [parsePullRequest(value.pullRequest), parsePullRequest(value.basePullRequest)];
   if (!isBranch(branch) || typeof tip !== "string" || !isOid(tip) || (base !== "main" && !isBranch(base))) return undefined;
   if (typeof title !== "string" || title === "" || titleRefusal(title) !== null) return undefined;
   if (typeof description !== "string" || description.length > PR_BODY_MAX) return undefined;
   if (pullRequest === undefined || basePullRequest === undefined) return undefined;
   if (!isChecksState(checks.state) || !isTextOrNull(checks.at) || !vmWork.every((text) => typeof text === "string")) return undefined;
-  return { branch, tip, base, title, description, pullRequest, basePullRequest, checks: { state: checks.state, at: checks.at }, vmWork };
+  return { branch, tip, base, title, description, pullRequest, basePullRequest, checks: { state: checks.state, at: checks.at }, vmWork, conflicts };
 };
 
 /** SND-R10: the branch of a retitle's file; undefined when it lacks the pull request or the texts it replaces. */

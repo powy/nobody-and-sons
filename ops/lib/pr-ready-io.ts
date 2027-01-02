@@ -4,6 +4,7 @@ import { readBatch, sayDryRun, sendApproved, sendRefusal, syncFirst, underSyncLo
 import { approvalLines, sendLines } from "./pr-batch-plan.mjs";
 import { checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts } from "./pr-check-plan.ts";
+import { conflictNotes } from "./pr-conflicts-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import { choiceLine, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
 import type { CheckedSend, PlanEntry } from "./pr-send-plan.ts";
@@ -42,7 +43,7 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
   const say = (line: string): void => sayRaw(printable(line));
   const stopped = sendRefusal(config, sync) ?? syncFirst(config, project, { dryRun, sync, say, promptless: prepare !== undefined, timeoutMs });
   if (stopped) return stop(stopped);
-  const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, null, { bundle, factoryUid, gh, timeoutMs, readEnded: true }));
+  const read: { error: string } | ReadFacts = underSyncLock(config, project, () => readBatch(config, project, null, { bundle, factoryUid, gh, timeoutMs, judging: true }));
   if (read.error !== undefined) return stop(read.error);
   const branches = checkedBranches(read);
   const ready = new Set(branches.filter(({ notReady }) => !notReady.length).map(({ branch }) => branch));
@@ -53,7 +54,7 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
   const leftOut = leftOutLines(project, branches);
   // SND-Q9: a ready branch can still have something to say of its VM (it can't follow its base).
   const sending = read.entries.map(({ name }) => name).filter((name) => ready.has(name));
-  const notes = [choiceLine(read.copyAge), ...vmWorkLines(sending, read)];
+  const notes = [choiceLine(read.copyAge), ...vmWorkLines(sending, read), ...conflictNotes(sending, read)];
   if (dryRun && !prepare) {
     [...leftOut, ...notes].forEach(say);
     return sayDryRun(config, project, [...ready], { problems: [], bases: read.bases.filter(({ name }) => ready.has(name)), nothing: [] }, say);

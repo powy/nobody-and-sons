@@ -14,6 +14,7 @@ import { readBatch, sendEntries, sendRefusal, syncFirst, underSyncLock } from ".
 import { sendLines } from "./pr-batch-plan.mjs";
 import type { BatchFacts } from "./pr-check-plan.ts";
 import { unprovenLines } from "./pr-checks-plan.ts";
+import { conflictNotes } from "./pr-conflicts-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import type { PrepareOptions } from "./pr-prepare-io.ts";
 import { problemLines, reasonOf } from "./pr-problems-plan.ts";
@@ -112,7 +113,9 @@ export const runApprove = (config: object, project: string, digest: string, { dr
   if (moved) return stop(moved);
 
   const entries = plan.branches.map(entryOf);
-  const lines = sendLines(project, entries, [...unprovenLines(names, read), ...vmWorkLines(names, read)]);
+  // The plan's conflicts: the same tips on the same main conflict the same way, so they aren't looked for again.
+  const unmerged = new Map(plan.branches.flatMap(({ branch, conflicts: [conflict] }) => (conflict ? [[branch, conflict] as const] : [])));
+  const lines = sendLines(project, entries, [...unprovenLines(names, read), ...vmWorkLines(names, read), ...conflictNotes(names, { unmerged })]);
   if (dryRun) {
     [...lines, `a run without --dry-run moves the plan to ${folders.sent}, then sends these`].forEach(say);
     return { ok: true };
