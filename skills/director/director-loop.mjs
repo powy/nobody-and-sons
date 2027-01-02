@@ -18,9 +18,9 @@ import { contendedFailure, isRunName, notedRun, readRuns } from "./lib/check-run
 import { cleanCopy, composeProjectOf, copyEnvironment, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
 import { readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
-import { bootId, groupAlive, identityOf, readStat, signalGroup } from "./lib/proc.mjs";
+import { bootId, groupAlive, identityOf, readStat, signalGroup, sleep } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
-import { contains, mergedNow, mergedTasks } from "./lib/merged.mjs";
+import { contains, mergedNow, mergedTasks, SIDE_EFFECT_FREE_FETCH } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
@@ -49,7 +49,7 @@ import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { nextEntry, parseQueue, queueAfter, RETRY_MS, runEnd, runTimeLeft, SUITE_QUEUE, suiteRecordPath, suiteRecords, SUITES, suiteStatus, suiteVerdict, verdictText, wantedSuites } from "./lib/suite.mjs";
-import { isRunAlive, readRunEnd, startRun, stopRun, SUITE_ANSWER } from "./lib/suite-run.mjs";
+import { isSuiteRunAlive, readSuiteRunEnd, startSuiteRun, stopSuiteRun, SUITE_ANSWER } from "./lib/suite-run.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
@@ -221,7 +221,6 @@ const chooseProject = (named, home) => {
 };
 
 const readIfPresent = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, ".$1Z");
 
 const mustGit = (cwd, ...args) => {
@@ -1189,7 +1188,8 @@ let diskHoldSaid = false;
  */
 const diskHeld = (paths, running, dryRun) => {
   // CHK-D10: nor beside the big tests, which may use an image or the cache as a task does.
-  if (runningSuite(readQueue(paths)) === undefined) cleanDocker(running, dryRun);
+  const suite = runningSuite(readQueue(paths));
+  if (suite === undefined || !isSuiteRunAlive(suite.run)) cleanDocker(running, dryRun);
   const hold = measureDiskHold();
   if (hold === null) {
     if (diskHoldSaid) console.log("the disk hold is lifted: free space is above the floor");
@@ -1628,8 +1628,6 @@ const mailboxTips = (checkout, dryRun, flags = []) => {
   }
   return git(checkout, "fetch", "-q", ...flags, "origin").status === 0 ? fetchedTips(checkout) : null;
 };
-/** A fetch that changes nothing but what it was asked for: FETCH_HEAD is left alone, and no gc starts. Beside a session in the same repository, and in a dry run. */
-const SIDE_EFFECT_FREE_FETCH = ["--no-write-fetch-head", "--no-auto-maintenance"];
 
 /** The mailbox's branches and their tips, as last fetched. */
 const fetchedTips = (checkout) => {
@@ -1942,7 +1940,7 @@ const readSuiteRecord = (paths, branch) => {
   }
 };
 
-/** SND-D21: the folder of the results, there before any run: the host knows by it that this loop runs the big tests. */
+/** CHK-D10: the folder of the results, there before any run: the host knows by it that this loop runs the big tests. */
 const makeSuitesFolder = (paths, { suiteCommand }) => {
   const suites = join(paths.folder, SUITES);
   if (suiteCommand !== null && !existsSync(suites)) tryWrite(SUITES, () => mkdirSync(suites));
@@ -1984,28 +1982,31 @@ const launchSuite = (paths, entries, entry, run) => {
   const { notBefore: _earlier, reason: _why, ...kept } = entry;
   const withRun = (started) => entries.map((one) => (one === entry ? { ...kept, run: started } : one));
   const tasks = readTasks(paths.tasks);
-  const watched = { command: run.command, timeoutMs: runTimeLeft(run, new Date()), checkout: paths.checkout, tips: entry.covers.flatMap(({ id, tip }) => [tip, ...tipsOf(tasks[id] ?? {})]) };
+  const watched = { command: run.command, timeoutMs: runTimeLeft(run, new Date()), checkout: paths.checkout, tips: entry.covers.flatMap(({ id, tip }) => [tip, ...tipsOf(tasks[id] ?? {})]), endsLeftovers: true };
   // Its own Compose project, as the builders' proof ran it: sessions may work beside it.
   const env = { ...process.env, COMPOSE_PROJECT_NAME: composeProjectOf(run.copy) };
+  const answer = join(paths.folder, SUITE_ANSWER);
   let identity;
   try {
+    // First: a loop that dies before the start would take an earlier run's answer for this one's.
+    rmSync(answer, { force: true });
     saveQueue(paths, withRun({ ...run, bootId: bootId() }));
-    identity = startRun(watched, { cwd: run.copy, env, log: run.log, answer: join(paths.folder, SUITE_ANSWER) });
+    identity = startSuiteRun(watched, { cwd: run.copy, env, log: run.log, answer });
     saveQueue(paths, withRun({ ...run, ...identity }));
     return null;
   } catch (error) {
     // Running but not written, it would be unknown to the next step.
-    if (identity !== undefined) stopRun(identity);
+    if (identity !== undefined) stopSuiteRun(identity);
     return `it could not be started: ${String(error.message ?? error).split("\n")[0]}`;
   }
 };
 
-/** CHK-D10: an entry whose run said nothing of the code: back to waiting, for an hour, so that no task waits for it meanwhile. */
+/** CHK-D10: an entry whose run said nothing of the code: back to waiting, for an hour, so that no task waits for it meanwhile. Whether it was written. */
 const postponeSuite = (paths, entries, entry, reason) => {
   const { run: _ended, ...waiting } = entry;
   const notBefore = new Date(Date.now() + RETRY_MS).toISOString();
   console.log(`${entry.id}: the big tests could not be judged, tried again after ${notBefore}: ${reason}`);
-  tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries.map((one) => (one === entry ? { ...waiting, notBefore, reason } : one))));
+  return tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries.map((one) => (one === entry ? { ...waiting, notBefore, reason } : one))));
 };
 
 /**
@@ -2040,13 +2041,13 @@ const startSuite = (paths, settings, entries, { running, ids, dryRun }) => {
 };
 
 /** CHK-D10: a verdict written on each branch it is for (suiteRecords); whether all were. */
-const recordSuite = (paths, entry, { state, note }) => {
+const recordSuite = (paths, entry, { state, note }, at) => {
   const { command, log } = entry.run;
   const verdictOf = (id) => {
     const { branch, tip } = entry.covers.find((member) => member.id === id);
     return suiteVerdict(readSuiteRecord(paths, branch), tip);
   };
-  return suiteRecords(entry, { state, note, at: new Date(), command, log }, verdictOf).every(({ branch, record }) =>
+  return suiteRecords(entry, { state, note, at, command, log }, verdictOf).every(({ branch, record }) =>
     tryWrite(`${branch}: the record of its big tests`, () => {
       const path = join(paths.folder, suiteRecordPath(branch));
       mkdirSync(dirname(path), { recursive: true });
@@ -2056,49 +2057,64 @@ const recordSuite = (paths, entry, { state, note }) => {
 
 /**
  * CHK-D10: the run under way, judged once it has ended, or ended by a stop request (its entry then keeps its place): "running",
- * "settled", or null when there was none. A failed one is run once more in the same copy (CHK-D7), put back at the tip.
+ * "settled", "unsaved" (settled, but the queue can't be written: judged again at the next step), or null when there was none. A
+ * failed one is run once more in the same copy (CHK-D7), put back at the tip. `suiteCommand`: the project's present one,
+ * undefined when its settings can't be read: a run of another command is ended, and says nothing.
  */
-const settleSuite = (paths, { stopRequested, dryRun }) => {
+const settleSuite = (paths, { suiteCommand, stopRequested, dryRun }) => {
   const entries = readQueue(paths);
   const entry = runningSuite(entries);
   if (entry === undefined) return null;
   const { id, branch, tip, run } = entry;
-  const alive = isRunAlive(run);
-  if (alive && !stopRequested) return "running";
+  const alive = isSuiteRunAlive(run);
+  const isUnwanted = suiteCommand !== undefined && suiteCommand !== run.command;
+  if (alive && !stopRequested && !isUnwanted) return "running";
   if (dryRun) {
     console.log(`(dry run) ${id}: would ${alive ? "end" : "judge"} the big tests of ${branch}`);
     return "running";
   }
-  if (alive) stopRun(run);
-  const answer = readRunEnd(run, join(paths.folder, SUITE_ANSWER));
+  if (alive) stopSuiteRun(run);
+  const answerPath = join(paths.folder, SUITE_ANSWER);
+  const answer = readSuiteRunEnd(run, answerPath);
   const judged = runEnd(run, answer);
-  if (judged.again && !stopRequested) {
+  if (judged.again && !stopRequested && !isUnwanted) {
     const problem = runTimeLeft(run, new Date()) === 0 ? "no time is left" : restoreCopy(run.copy, tip);
+    const second = { ...run, number: 2, firstLog: run.log, log: run.log.replace(/\.log$/, ".2.log") };
     console.log(`${id}: the big tests failed (${judged.reason}): ${problem === null ? "run once more" : `no second run: ${problem}`}`);
-    if (problem === null && launchSuite(paths, entries, entry, { ...run, number: 2, firstLog: run.log, log: run.log.replace(/\.log$/, ".2.log") }) === null) return "running";
+    const notStarted = problem === null ? launchSuite(paths, entries, entry, second) : problem;
+    if (notStarted === null) return "running";
+    if (problem === null) console.log(`${id}: no second run: ${notStarted}`);
   }
   dropCleanCopy(paths.checkout, run.copy);
-  rmSync(join(paths.folder, SUITE_ANSWER), { force: true });
   // No second run could be: the first one's failure stands.
   const end = judged.again ? runEnd({ ...run, runs: 1 }, answer) : judged;
   const others = entries.filter((one) => one !== entry);
-  if (stopRequested && (judged.again || judged.unjudged !== undefined)) {
-    const { run: _ended, ...waiting } = entry;
-    console.log(`${id}: the big tests of ${branch} are ended by the stop: they run again at the next start`);
-    tryWrite(SUITE_QUEUE, () => saveQueue(paths, [waiting, ...others]));
-  } else if (end.merged) {
-    console.log(`${id}: the big tests are ended: a branch they cover was merged meanwhile`);
-    tryWrite(SUITE_QUEUE, () => saveQueue(paths, others));
-  } else if (end.unjudged !== undefined) {
-    postponeSuite(paths, entries, entry, end.unjudged);
-  } else if (!recordSuite(paths, entry, end)) {
-    postponeSuite(paths, entries, entry, "their record could not be written");
-  } else {
+  const save = (left, given) => tryWrite(SUITE_QUEUE, () => saveQueue(paths, left, given));
+  const settle = () => {
+    if (isUnwanted) {
+      console.log(`${id}: the big tests are ended: suiteCommand is no longer the command they run`);
+      return save(others);
+    }
+    if (stopRequested && (judged.again || judged.unjudged !== undefined)) {
+      const { run: _ended, ...waiting } = entry;
+      console.log(`${id}: the big tests of ${branch} are ended by the stop: they run again at the next start`);
+      return save([waiting, ...others]);
+    }
+    if (end.merged) {
+      console.log(`${id}: the big tests are ended: a branch they cover was merged meanwhile`);
+      return save(others);
+    }
+    if (end.unjudged !== undefined) return postponeSuite(paths, entries, entry, end.unjudged);
+    const at = new Date();
+    if (!recordSuite(paths, entry, end, at)) return postponeSuite(paths, entries, entry, "their record could not be written");
     console.log(`${id}: ${verdictText(end)}`);
     const failed = (readStatus(paths).suite?.failed ?? []).filter((one) => one.branch !== branch);
-    tryWrite(SUITE_QUEUE, () => saveQueue(paths, others, { failed: end.state === "failed" ? [...failed, { branch, tip, at: new Date().toISOString(), log: run.log }] : failed }));
-    commitFolder(paths.folder, `director: the big tests of ${branch} ${end.state} at ${tip.slice(0, 12)}`.slice(0, 200));
-  }
+    return save(others, { failed: end.state === "failed" ? [...failed, { branch, tip, at: at.toISOString(), log: run.log }] : failed });
+  };
+  // Its answer stays until the queue is written: the next step judges it again from it.
+  if (!settle()) return "unsaved";
+  rmSync(answerPath, { force: true });
+  tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: the big tests of ${branch} ${end.state ?? "ended"} at ${tip.slice(0, 12)}`.slice(0, 200)));
   return "settled";
 };
 
@@ -3258,7 +3274,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const impacts = settings ? Object.values(tasks).filter((task) => task.impact?.state === "running") : [];
   for (const task of impacts) settleImpact(paths, settings, task, { stopRequested, dryRun });
   if (upkeeps.length > 0 || impacts.length > 0) leaveDeliveredBranch(paths, dryRun);
-  const suite = settleSuite(paths, { stopRequested, dryRun });
+  const suite = settleSuite(paths, { suiteCommand: parsedSettings.ok ? settings.suiteCommand : undefined, stopRequested, dryRun });
   if (stopRequested) {
     if (dryRun) {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
@@ -3273,7 +3289,9 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (settings) recordUnmergedHold(paths, settings, dryRun);
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
   const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
-  if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length || impacts.length || suite === "settled") return { state: "running", settings };
+  // DSK-R1: what may free the space the queue lacks.
+  if (suite === "unsaved") diskHeld(paths, running, dryRun);
+  if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length || impacts.length || suite === "settled" || suite === "unsaved") return { state: "running", settings };
   // ROL-R18, ROL-Q8: what ran has settled; paused, only the merges on main are recorded.
   if (pausedAt !== null) {
     if (running.length === 0) recordMerges(paths, dryRun);
@@ -3361,14 +3379,14 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, { running, f
   const unjudged = new Set();
   const checksStack = (ids) => running.length === 0 && checkNextStack(paths, settings, { dryRun, ids, unjudged });
   // CHK-D10: then the big tests, at the same moments; `idle`: only when no item can start.
-  const testsStack = (ids) => checksStack(ids) || (!(ids && settings.suiteWhen === "idle") && startSuite(paths, settings, suites, { running, ids, dryRun }));
+  const checksThenTests = (ids) => checksStack(ids) || (!(ids && settings.suiteWhen === "idle") && startSuite(paths, settings, suites, { running, ids, dryRun }));
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
-    testsStack();
+    checksThenTests();
     return "idle";
   }
   if (next.kind === "none") {
-    if (testsStack()) return "idle";
+    if (checksThenTests()) return "idle";
     // A fill only with nothing running (S6: a running task whose item left the roadmap isn't in roadmapDone's view).
     if (running.length > 0 || !roadmapDone(roadmap.items, readTasks(paths.tasks))) {
       console.log(next.why);
@@ -3377,12 +3395,12 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, { running, f
     return fillStep(paths, project, dryRun, settings);
   }
   if (fullCheckHeld(paths, settings, dryRun)) return "idle";
-  if (next.checkFirst && testsStack(next.checkFirst)) return "idle";
+  if (next.checkFirst && checksThenTests(next.checkFirst)) return "idle";
   const gate = askGate(project, dryRun);
   if (!gate.go) {
     console.log(`${next.item.id} waits for the quota gate: ${gate.report}`);
     // A check costs no quota.
-    testsStack();
+    checksThenTests();
     return "idle";
   }
   if (diskHeld(paths, running, dryRun)) return "idle";

@@ -5,14 +5,14 @@
 // An entry: { id, branch, tip, covers, queuedAt }, the branch to run on and the branches a pass stands for, { id, branch,
 // tip } each, bottom first, itself last. `waits`: why it can't run yet; `notBefore` and `reason`: when it is tried again after
 // a run that judged nothing, and why; `run`: the run under way.
-import { flakyLine, flakyNote, runsAgain, ENVIRONMENT_EXIT } from "./full-check.mjs";
+import { ENVIRONMENT_EXIT, flakyNote, flakyPart, runsAgain } from "./full-check.mjs";
 import { stackPlan, stackWaits } from "./stack-check.mjs";
 
 const HOUR_MS = 3_600_000;
 
 /** The queue, in the director's folder: { entries }. The loop's own, committed there. */
 export const SUITE_QUEUE = "suite-queue.json";
-/** The folder of the results; it is there as soon as the loop knows the big tests, which the host reads as a sign (SND-D21). */
+/** The folder of the results; it is there as soon as the loop knows the big tests, which the host reads as a sign (CHK-D10, Contracts). */
 export const SUITES = "suites";
 /** Where a branch's result goes in the director's folder: suites/<type>/<slug>.json. */
 export const suiteRecordPath = (branch) => `${SUITES}/${branch}.json`;
@@ -112,7 +112,7 @@ export const runEnd = ({ number, runs, hours, log, firstLog }, answer) => {
   if (timedOut) return failed(`ended at its time limit, ${hours} h`);
   if (stopped || WAS_KILLED_FROM_OUTSIDE.includes(signal)) return { unjudged: "it was stopped" };
   if (status === ENVIRONMENT_EXIT) return { unjudged: `its environment failed (exit ${ENVIRONMENT_EXIT})` };
-  if (status === 0) return { state: "passed", note: firstLog === undefined ? "suite: passed" : flakyNote(firstLog).replace("full check:", "suite:") };
+  if (status === 0) return { state: "passed", note: firstLog === undefined ? "suite: passed" : flakyNote(firstLog, "suite") };
   const why = status === null ? `killed, ${signal}` : `exit ${status}`;
   return number < runs && runsAgain({ status }) ? { again: true, reason: why } : failed(why);
 };
@@ -122,12 +122,13 @@ export const verdictText = ({ note }) => `the big tests ${note.slice("suite: ".l
 
 /**
  * CHK-D10: the records of a verdict, [{ branch, record }], the top's last: a failure's for the branch it ran on; a pass's for
- * every branch it covers that has no verdict at its tip, each with its own tip (`verdictOf(id)`).
+ * every branch it covers that has no verdict at its tip, each with its own tip (`verdictOf(id)`). Written in this order, up to the first that can't be: without its record, the top
+ * is run again, and the others with it.
  */
 export const suiteRecords = ({ id, covers }, { state, note, at, command, log }, verdictOf) => {
   const top = covers.at(-1);
   const time = at.toISOString();
-  const flaky = flakyLine(note) === undefined ? "" : `, ${note.slice(note.indexOf("at its second run"))}`;
+  const flaky = flakyPart(note) === undefined ? "" : `, ${flakyPart(note)}`;
   const recordOf = (member, said) => ({ branch: member.branch, record: { sha: member.tip, state, at: time, kind: command, log, note: said } });
   const below = state === "passed" ? covers.filter((member) => member.id !== id && verdictOf(member.id) === undefined) : [];
   return [...below.map((member) => recordOf(member, `suite: passed through ${top.branch} at ${time}${flaky}`)), recordOf(top, note)];

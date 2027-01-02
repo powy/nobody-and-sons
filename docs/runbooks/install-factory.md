@@ -186,7 +186,7 @@ A project whose GitHub runs more than its full check can have the director run t
 - `"suiteWhen"`: `"stack"` (the default: once per stack, on its top), `"branch"` (every branch), `"idle"` (once per stack, only when no task can start) or `"asked"` (never by itself).
 - `"suiteHours"`: the longest a run may take, its second run included (2 by default). Tasks wait for it, unless the proof below says otherwise.
 
-`status.json` says under `suite` what runs and since when, what waits, and the branches that failed, with the log. To let the big tests run while sessions work, prove the builders again once `suiteCommand` is set (`director prove-builders`, above): the proof then runs them beside the full checks. With one builder, a proof of 2 is enough.
+`status.json` says under `suite` what runs and since when, what waits, and the branches that failed, with the log. A tip that has a result is not run again: after a failure that came from the setting (a wrong command, too few hours), fix it, then delete the branch's file in `~/director/<project>/suites/`. To let the big tests run while sessions work, prove the builders again once `suiteCommand` is set (`director prove-builders`, above): the proof then runs them beside the full checks. With one builder, a proof of 2 is enough.
 
 ### Files of the kit left in a checkout
 `provision-vm` never puts the project kit into the checkout (VM-R19): the agents' instructions are at the user level in the VM. A VM provisioned before 2026-12-15 may still hold the kit's files, uncommitted, in its checkout, and the loop starts nothing until they are dealt with ("uncommitted changes in … nothing starts"): delete them in the VM (`git status --porcelain` lists them as untracked), or adopt them in the project by its own PR.

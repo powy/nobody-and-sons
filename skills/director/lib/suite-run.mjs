@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bootId, groupAlive, identityOf, readStat, signalGroup } from "./proc.mjs";
+import { bootId, groupAlive, identityOf, readStat, signalGroup, sleep } from "./proc.mjs";
 import { isSameProcess } from "./process.mjs";
 
 const WATCHED_CHECK = join(dirname(dirname(fileURLToPath(import.meta.url))), "director-watched-check.mjs");
@@ -20,7 +20,7 @@ export const SUITE_ANSWER = ".nbs-suite-run";
  * Starts the watcher on `watched` (director-watched-check's argument), in `cwd`, its output appended to `log`, what it says in
  * `answer`: what tells its process, { pid, startTicks, bootId }. Throws when it can't be started or a file can't be opened.
  */
-export const startRun = (watched, { cwd, env, log, answer }) => {
+export const startSuiteRun = (watched, { cwd, env, log, answer }) => {
   mkdirSync(dirname(log), { recursive: true });
   const output = openSync(log, "a");
   try {
@@ -41,7 +41,7 @@ export const startRun = (watched, { cwd, env, log, answer }) => {
 };
 
 /** Whether the run's watcher still works. */
-export const isRunAlive = (run) => isSameProcess(run, readStat(run.pid), bootId());
+export const isSuiteRunAlive = (run) => isSameProcess(run, readStat(run.pid), bootId());
 
 const parsedLine = (line) => {
   try {
@@ -55,7 +55,7 @@ const parsedLine = (line) => {
  * What the watcher left in `answer`, once it is gone: how the command ended, or undefined when it died first; what it had
  * started is then ended, unless the VM started again since: another process may have its number.
  */
-export const readRunEnd = (run, answer) => {
+export const readSuiteRunEnd = (run, answer) => {
   const [started, ended] = (() => {
     try {
       return readFileSync(answer, "utf8").split("\n").filter(Boolean).map(parsedLine);
@@ -67,10 +67,9 @@ export const readRunEnd = (run, answer) => {
   return ended;
 };
 
-/** Ends a run: its watcher told to, which ends what it started; waits for it, 15 s at most, then kills it (readRunEnd ends the rest). */
-export const stopRun = (run) => {
+/** Ends a run: its watcher told to, which ends what it started; waits for it, 15 s at most, then kills it (readSuiteRunEnd ends the rest). */
+export const stopSuiteRun = (run) => {
   signalGroup(run.pid, "SIGTERM");
-  const wait = new Int32Array(new SharedArrayBuffer(4));
-  for (const deadline = Date.now() + END_MS; isRunAlive(run) && Date.now() < deadline; ) Atomics.wait(wait, 0, 0, 200);
-  if (isRunAlive(run)) signalGroup(run.pid, "SIGKILL");
+  for (const deadline = Date.now() + END_MS; isSuiteRunAlive(run) && Date.now() < deadline; ) sleep(200);
+  if (isSuiteRunAlive(run)) signalGroup(run.pid, "SIGKILL");
 };

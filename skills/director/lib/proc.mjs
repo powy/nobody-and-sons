@@ -2,6 +2,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { parseProcStat } from "./process.mjs";
 
+/** This process held for `ms`. */
+export const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 /** What /proc says of a process now (parseProcStat); null when it is gone. */
 export const readStat = (pid) => {
   try {

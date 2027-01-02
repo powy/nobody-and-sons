@@ -7,9 +7,12 @@ import { isRetired } from "./retire.mjs";
 /** Whether commit `tip` holds commit `ancestor`, in this checkout. */
 export const contains = (checkout, ancestor, tip) => git(checkout, "merge-base", "--is-ancestor", ancestor, tip).status === 0;
 
-/** FLW-D12: whether main holds one of a branch's `tips` (its work tip, its tip), the mailbox fetched first. */
+/** A fetch that changes nothing but what it was asked for: FETCH_HEAD is left alone, and no gc starts. Beside a session in the same repository, and in a dry run. */
+export const SIDE_EFFECT_FREE_FETCH = ["--no-write-fetch-head", "--no-auto-maintenance"];
+
+/** FLW-D12: whether main holds one of a branch's `tips` (its work tip, its tip), the mailbox fetched first; sessions may work in the checkout (CHK-D10). */
 export const mergedNow = (checkout, tips) => {
-  git(checkout, "fetch", "-q", "origin");
+  git(checkout, "fetch", "-q", ...SIDE_EFFECT_FREE_FETCH, "origin");
   return tips.some((tip) => contains(checkout, tip, "origin/main"));
 };
 

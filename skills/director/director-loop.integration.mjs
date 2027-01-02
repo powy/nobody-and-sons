@@ -7158,3 +7158,72 @@ test("CHK-D10, DSK-R2, ROL-R18: a full disk or a pause starts no run; a dry run 
   settleSuite(home);
   assert.equal(suiteStarts(home).length, 1);
 });
+
+test("CHK-D10, DSK-R1: a run that ends on a full disk: the cleanup that may free it runs at each step, and once the queue can be written the loop goes on", async () => {
+  const home = suiteHome("suite-disk-full", { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: SUITE_HELD } });
+  buildAll(home, ["a"]);
+  const { child, output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "200" });
+  const until = async (condition, what) => {
+    for (const deadline = Date.now() + 30_000; !condition(); await delay(100)) assert.ok(Date.now() < deadline, `timed out: ${what}\n${output.stdout}`);
+  };
+  // A folder in the place of the loop's temporary file: no file of the director's folder can be written whole.
+  const unwritable = join(folder(home), `.nbs-write-${child.pid}.tmp`);
+  const prunes = () => readFileSync(join(home, "docker.calls"), "utf8").split("\n").filter((call) => call.startsWith("image prune")).length;
+  try {
+    await until(() => suiteStarts(home).length === 1 && /a: the big tests of feat\/a at/.test(output.stdout), "the big tests");
+    mkdirSync(unwritable);
+    const before = prunes();
+    letSuitesEnd(home);
+    await until(() => prunes() >= before + 2, "the cleanup, step after step");
+    assert.equal(taskState(home, "z"), undefined);
+    rmSync(unwritable, { recursive: true });
+    await until(() => taskState(home, "z") !== undefined, "the next task");
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+});
+
+test("CHK-D10: a run whose command is no longer the project's is ended, nothing recorded, and holds no task", () => {
+  for (const suiteCommand of [null, `${SUITE_RECORD}; exit 0`]) {
+    const home = suiteHome(`suite-command-${suiteCommand === null ? "removed" : "changed"}`, { roadmap: "- a: First\n- z: Other\n", settings: { suiteCommand: `echo $$ > "$HOME/suite.pid"; ${SUITE_HELD}` } });
+    buildAll(home, ["a"]);
+    step(home);
+    waitFor(() => suiteStarts(home).length === 1, "the big tests");
+    const settings = JSON.parse(readFileSync(join(folder(home), "settings.json"), "utf8"));
+    writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ ...settings, suiteCommand }));
+    assert.match(step(home).stdout, /a: the big tests are ended: suiteCommand is no longer the command they run/);
+    assert.ok(hasEnded(home, "suite.pid"));
+    assert.equal(suiteRecordOf(home, "a"), undefined);
+    step(home);
+    if (suiteCommand !== null) {
+      settleSuite(home);
+      assert.equal(suiteRecordOf(home, "a").kind, suiteCommand, "run again with the new command");
+      step(home);
+    }
+    assert.ok(taskState(home, "z"), "the next task starts");
+    settle(home, "z");
+  }
+});
+
+test("CHK-D10: what the big tests leave running when they end by themselves is ended before their second run", () => {
+  const leaves = `${SUITE_RECORD}; if [ -f "$HOME/left.pid" ]; then ! kill -0 "$(cat "$HOME/left.pid")"; exit; fi; sleep 50 > /dev/null 2>&1 & echo $! > "$HOME/left.pid"; exit 1`;
+  const home = suiteHome("suite-leftovers", { roadmap: "- a: First\n", settings: { suiteCommand: leaves } });
+  buildAll(home, ["a"]);
+  step(home);
+  settleSuite(home);
+  assert.ok(hasEnded(home, "left.pid"));
+  assert.match(suiteRecordOf(home, "a").note, /^suite: passed at its second run: flaky/);
+});
+
+test("CHK-D10, DIR-R16: two builders proven without the big tests, one working and nothing else to start: no run starts beside it", () => {
+  const home = suiteHome("suite-guard", { roadmap: "- a: First\n  - areas: a\n", modes: ["done", "sleep"], settings: { suiteCommand: SUITE_RECORD, suiteWhen: "idle", maxConcurrentTasks: 2 } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n  - areas: a\n- z: Other\n  - areas: z\n");
+  step(home);
+  assert.match(step(home).stdout, /nothing left: .*1 running/);
+  assert.equal(taskState(home, "z").state, "running");
+  assert.equal(isSuiteRunning(home), false);
+  assert.deepEqual(suitesRan(home), []);
+  stopAll(home);
+});
