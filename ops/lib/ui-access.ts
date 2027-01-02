@@ -1,6 +1,6 @@
 // RMT-R4, RMT-R11, RMT-R12: who a request comes from and what it may get: the local address, whose own rules then apply
-// (UI-R2, UI-R11), or the name of ui.remote, where a paired device reads the pages, and acts if paired to (RMT-R7). Pure but for the list of static
-// files, read once (RMT-D18); ops/lib/ui-server.mjs applies what these functions return.
+// (UI-R2, UI-R11), or the name of ui.remote, where a paired device reads the pages, and acts if paired to (RMT-R7).
+// Pure but for the list of static files, read once (RMT-D18); ops/lib/ui-server.mjs applies what these functions return.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import { isIPv4 } from "node:net";

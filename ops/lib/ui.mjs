@@ -121,7 +121,7 @@ export const page = (title, body) => `${pageHead(title)}${body}</body></html>`;
 /**
  * The token the forms of a page carry: the server's one token (UI-R6), a token for each form (a device's, RMT-R7), or
  * null for a browser that can only read.
- * @typedef {string | ((form: {action?: string, target?: string, real?: string}) => string) | null} FormToken
+ * @typedef {string | ((form: import("./ui-device-forms.ts").Form) => string) | null} FormToken
  */
 /** The token one form carries. */
 export const tokenOfForm = (formToken, form) => (typeof formToken === "function" ? formToken(form) : formToken);
