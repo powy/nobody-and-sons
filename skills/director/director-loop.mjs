@@ -1947,7 +1947,8 @@ const makeSuitesFolder = (paths, { suiteCommand }) => {
 };
 
 /**
- * CHK-D10: the queue brought up to what the delivered branches need now, on the mailbox as last fetched; gone once the project names no big tests. Returns its entries.
+ * CHK-D10, CHK-D11: the queue brought up to what the delivered branches need now, a failed stack's trace included, on the
+ * mailbox as last fetched; gone once the project names no big tests. Returns its entries.
  */
 const queueSuites = (paths, settings, dryRun) => {
   const { checkout } = paths;
@@ -1965,7 +1966,11 @@ const queueSuites = (paths, settings, dryRun) => {
   const records = new Map(delivered.map((id) => [id, readSuiteRecord(paths, tasks[id].branch)]));
   const suiteVerdictOf = (id) => suiteVerdict(records.get(id), tips.get(tasks[id].branch));
   const followsSoon = (id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh";
-  const wanted = settings.suiteCommand === null ? [] : wantedSuites({ stacks, tasks, tips, when: settings.suiteWhen, suiteVerdictOf, fullVerdictOf, followsSoon });
+  const pending = new Set(pendingCorrections(paths).map((name) => parseCorrectionName(name)?.id));
+  const correctionPending = (id) => pending.has(id);
+  const hasOpenBase = (id) => followBase(tasks[id], tasks, merged) !== "main";
+  const view = { stacks, tasks, tips, when: settings.suiteWhen, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase };
+  const wanted = settings.suiteCommand === null ? [] : wantedSuites(view);
   const entries = queueAfter(before, wanted, new Date());
   const failed = delivered
     .filter((id) => suiteVerdictOf(id) === "failed")
