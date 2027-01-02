@@ -127,7 +127,7 @@ const lastSessionCommit = (checkout, branch, ref) => {
   return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
 };
 
-/** ROL-R7: whether `tip` is `from` with nothing on top but the loop's merges of the task's base, or of main: another branch's work was merged by hand. */
+/** ROL-R7, FLW-R4: whether `tip` is `from` with nothing on top but the loop's merges of the task's base, or of main: another branch's work was merged by hand. */
 const onlyBaseMerges = (checkout, task, from, tip) => {
   if (tip === from) return true;
   const read = readCommit(checkout, tip);
@@ -2717,6 +2717,22 @@ const deleteBranch = (checkout, branch) => {
 const followDueIn = (checkout, tips, task, base) => followDue(task, base, { tips, contains: (lower, upper) => contains(checkout, lower, upper) });
 
 /**
+ * FLW-R4: a branch already following whose mailbox tip (`tip`) is another than the one recorded, with only the loop's merges
+ * on top: a refresh pushed it and its end was lost (the loop killed, the connection cut). Its records written and its local
+ * branch moved, as that refresh would have; the task as it then is, or as it was for anything else on top. A clean merge made
+ * by hand in the loop's exact form counts as the loop's (ROL-D19): the light check may not have run there, the stack's full
+ * check will. A record already written for that tip says more, or as much: it stays.
+ */
+const recordLostRefresh = (paths, settings, task, base, tip) => {
+  if (task.tip === undefined || tip === task.tip || !onlyBaseMerges(paths.checkout, task, task.tip, tip)) return task;
+  console.log(`${task.id}: ${task.branch} was pushed at ${tip.slice(0, 12)} by a refresh whose end was lost: recorded now`);
+  const isRecorded = readChecksRecord(paths, task.branch)?.sha === tip;
+  const pushed = isRecorded ? {} : recordPush(paths, { ...task, base }, settings, paths.checkout, tip, "light", { note: UNCHECKED_NOTE });
+  moveLocalBranch(paths.checkout, task.branch, tip);
+  return followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip, now: new Date() });
+};
+
+/**
  * FLW-R4: a branch already following: its mark cleared (FLW-R6), and its base main once the branch it stacked on was
  * merged, its review copy's stack line with it (REV-D11). The task as it was when nothing changes.
  */
@@ -2758,7 +2774,7 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
     const { decision, branchTip, baseTip } = followDueIn(checkout, tips, task, base);
     if (decision === "unknown" || decision === "held") continue;
     if (decision === "current") {
-      const updated = alreadyFollowing(paths, task, base);
+      const updated = alreadyFollowing(paths, recordLostRefresh(paths, settings, task, base, branchTip), base);
       if (updated !== task) {
         writeTask(paths.tasks, updated);
         changed.push(task.id);

@@ -2068,6 +2068,40 @@ test("ROL-R8, FLW-R4: a check that removes the corrector's worktree from git und
   stopAll(home);
 });
 
+test("FLW-R4: a refresh pushed whose end was lost (a loop killed, a connection cut) is recorded at the next step; a full pass already written for that tip stays", () => {
+  const home = makeHome("follow-lost", { roadmap: "- a: First\n" });
+  step(home);
+  const before = settle(home, "a");
+  const taskPath = join(folder(home), "tasks", "a.json");
+  const recordPath = join(folder(home), "checks", "feat", "a.json");
+  const recordBefore = readFileSync(recordPath, "utf8");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const tip = mailboxTip(home, "feat/a");
+  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).level, "full", "its stack's check ran");
+  const settingsPath = join(folder(home), "settings.json");
+  // No stack check from here: the record is what the step itself wrote.
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), fullCheckCommand: null }));
+  const recorded = () => {
+    const { sha, level } = JSON.parse(readFileSync(recordPath, "utf8"));
+    return [sha, level];
+  };
+  const lose = () => writeFileSync(taskPath, JSON.stringify(before));
+  lose();
+  step(home);
+  assert.deepEqual([taskState(home, "a").tip, taskState(home, "a").workTip], [tip, before.tip]);
+  assert.deepEqual(recorded(), [tip, "full"]);
+  lose();
+  writeFileSync(recordPath, recordBefore);
+  step(home);
+  assert.equal(taskState(home, "a").tip, tip);
+  assert.deepEqual(recorded(), [tip, "light"], "its records too");
+  // Someone's own commit is no refresh of the loop's.
+  pushByHand(home, "feat/a", "foreign.txt", "by hand\n");
+  step(home);
+  assert.equal(taskState(home, "a").tip, tip);
+});
+
 test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with its records, no model; the checkout as it was", () => {
   const home = makeHome("follow-clean", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK } });
   step(home);
