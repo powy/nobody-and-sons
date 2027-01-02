@@ -3,6 +3,7 @@
 // (an upkeep, an impact) have no file: here they are repairs, and correctionsDue is the one list of them all (ROL-R16).
 // Pure: the loop lists the folder, moves the files, runs the gate and the session.
 import { fullCheckAdvice, lastCheckText } from "./full-check.mjs";
+import { wasDelivered } from "./delivered.mjs";
 import { conflictText, followBase, followDue, followOrder } from "./follow.mjs";
 import { nextImpact } from "./impact.mjs";
 import { interruptedItems } from "./interruptions.mjs";
@@ -64,7 +65,7 @@ const resolve = (correction, tasks, merged, items) => {
  * ROL-R16: whether a file for this task corrects work already delivered (pushed once, or merged; ROL-Q14: a merged task's
  * correction is the corrector's from its start), rather than answers a task still to be built.
  */
-const isDelivered = (task, merged) => task.state === "done" || task.tip !== undefined || task.correctionOf !== undefined || merged.has(task.id) || isRetired(task);
+const correctsDelivered = (task, merged) => wasDelivered(task) || task.correctionOf !== undefined || merged.has(task.id) || isRetired(task);
 
 /** The corrections of these names, oldest first by stamp, then by name; those of another name left out. */
 const oldestFirst = (names) =>
@@ -120,7 +121,7 @@ export const interruptingCorrection = ({ names, tasks, merged, items = [], ended
   const stuck = new Set(stuckCorrections({ names, tasks, merged, items, ended, ...mailbox }).map(({ file }) => file));
   const interrupts = (correction) => {
     const named = tasks[correction.id];
-    if (named === undefined || ended.has(correction.file) || stuck.has(correction.file) || !isDelivered(named, merged)) return false;
+    if (named === undefined || ended.has(correction.file) || stuck.has(correction.file) || !correctsDelivered(named, merged)) return false;
     const to = resolve(correction, tasks, merged, items);
     return to.refuse === undefined && tasks[to.task]?.state !== "running";
   };
@@ -193,7 +194,7 @@ export const nextCorrection = ({ names, tasks, merged, items = [], ended = new S
     const under = runnable.find((other) => below.includes(other.to.task) && !seen.has(other.correction.file));
     return under === undefined ? chosen : lowest(under, new Set([...seen, under.correction.file]));
   };
-  const first = runnable.find(({ correction }) => isDelivered(tasks[correction.id], merged)) ?? runnable[0];
+  const first = runnable.find(({ correction }) => correctsDelivered(tasks[correction.id], merged)) ?? runnable[0];
   const { correction, to } = lowest(first, new Set([first.correction.file]));
   const walk = tasks[to.task] === undefined ? null : walkStep(tasks[to.task], { tasks, merged, ...mailbox });
   return { file: correction.file, task: to.task, ...(to.newTask ? { newTask: to.newTask } : {}), ...(walk === null ? {} : { walk }) };
