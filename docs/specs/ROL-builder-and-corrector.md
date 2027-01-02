@@ -183,7 +183,7 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 | ROL-S6 | An impact that can no longer become ready is ended with its reason | ROL-R10 | Usable alone | branch `fix/impact-ends-with-reason` | [report](../reports/ROL/S6_2027-01-01-2110Z_none_impact-ends-with-reason.md) | in review |
 | ROL-S7 | `nbs director pause` holds every new start until resume, letting running sessions end | ROL-R18 | Usable alone | branch `feat/director-pause` | [report](../reports/ROL/S7_2027-01-02-0319Z_none_director-pause.md) | in review |
 | ROL-S8 | The builder starts no new item while `unmergedLimit` delivered branches wait unmerged | ROL-R20 | Usable alone: no limit by default | branch `feat/unmerged-limit` | [report](../reports/ROL/S8_2027-01-02-0358Z_none_unmerged-limit.md) | in review |
-| ROL-S9 | The host reads a delivered branch's record over its task file | ROL-R4 | Usable alone: no VM writes a record yet | | none | todo |
+| ROL-S9 | The host reads a delivered branch's record over its task file | ROL-R4 | Usable alone: no VM writes a record yet | branch `refactor/delivered-record-read` | [report](../reports/ROL/S9_2027-01-02-0428Z_none_delivered-record-read.md) | in review |
 | ROL-S10 | Review of the first part (S1 to S9, S24, S29), with the fixes it calls for | ROL-R2, R4, R6 to R10, R16, R18, R20 | Usable alone | | none | todo |
 | ROL-S11 | A delivered branch's state lives in a record of its own, written at delivery | ROL-R3, ROL-R4, ROL-R23 | Usable alone, once S9 is installed on the host | | none | todo |
 | ROL-S12 | A correction of a delivered branch is done by a corrector session, never by a new attempt of the task | ROL-R1, ROL-R3, ROL-R5, ROL-R24 | Usable alone, after S11 (ROL-Q12) | | none | todo |
