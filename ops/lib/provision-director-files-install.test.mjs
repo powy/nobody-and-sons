@@ -87,7 +87,9 @@ test("VM-R18: a refusal lists the files that would change, each compared with it
   const lines = script.split("\n");
   const list = lines.find((line) => line.startsWith("would_change() { "));
   assert.ok(list && script.indexOf(list) < script.indexOf("would_change;"), "defined before its first use");
-  for (const file of VM_LAYER) assert.ok(list.includes(`cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`), file.target);
+  const compare = 'would_differ() { cmp -s "$d"/"$1" "$2" || echo "  $2"; }';
+  assert.ok(lines.includes(compare) && script.indexOf(compare) < script.indexOf(list));
+  for (const file of VM_LAYER) assert.ok(list.includes(` would_differ ${file.source} ${file.target};`), file.target);
   assert.match(lines.find((line) => line.includes("these would change:")), / would_change; remove_new; exit 3; fi$/);
 });
 

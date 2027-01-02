@@ -568,7 +568,8 @@ const LINGER_FILE = `/var/lib/systemd/linger/${AGENT}`;
 // The script is one argument of ssh, refused from 128 KiB (E2BIG): these lists of files are written once, as shell
 // functions, never on each file's line, so the script grows in proportion to the number of files.
 const installFunctions = (layer) => [
-  `would_change() { ${layer.map((file) => `cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`).join(" ")} }`,
+  `would_differ() { cmp -s "$d"/"$1" "$2" || echo "  $2"; }`,
+  `would_change() { ${layer.map((file) => `would_differ ${file.source} ${file.target};`).join(" ")} }`,
   `remove_new() { sudo -n rm -f ${layer.map((file) => `${file.target}${NEW_SUFFIX}`).join(" ")}; }`,
 ];
 const runningRefusal = (project, what) =>
