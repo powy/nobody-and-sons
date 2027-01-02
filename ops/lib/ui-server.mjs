@@ -697,7 +697,7 @@ const route = async (server, request, response) => {
   return isStatic ? showStatic(path, response) : showPage(server, path, server.formToken, response);
 };
 
-// UI-F2: one failing request answers 500 and is reported in the terminal; it never stops the server.
+// UI-F2: one failing request answers 500 and is reported in the log (the terminal with --foreground); it never stops the server.
 const handle = (server) => async (request, response) => {
   if (isRemoteHost(request.headers.host, server.config.ui?.remote)) remoteAnswers.add(response);
   try {
