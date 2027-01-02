@@ -2178,6 +2178,9 @@ test("SND-R3: a suite's record that can't be read, or is a link, is a suite not 
   // Settings too big to be read, beside a suites folder: a suite may be named, so none passed.
   suitesOf(p, {}, `{"padding": "${"x".repeat(70_000)}"}`);
   notRun(/^ {2}suite: not run$/);
+  // Nor when the copy lacks them: the loop made that folder after it had read them.
+  rmSync(join(p.paths.state, "settings.json"));
+  notRun(/^ {2}suite: not run$/);
 });
 
 test("SND-R5: a project that names no suite, or whose loop made no suites folder, is sent as before; a link there isn't followed", () => {

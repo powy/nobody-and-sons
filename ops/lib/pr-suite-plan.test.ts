@@ -19,7 +19,7 @@ const OLDER = "9a0b7e4".padEnd(40, "1");
 const NOW = "2026-12-24T10:00:00.000Z";
 const AT = "2026-12-24T09:48:00Z";
 const CHECKED: BranchChecks = { state: "full-pass", at: AT, age: 720 };
-const suiteOf = (state: SuiteState, fields: Partial<BranchSuite> = {}): BranchSuite => ({ state, at: AT, age: 720, corrections: null, ...fields });
+const suiteOf = (state: Exclude<SuiteState, "none">, fields: { corrections?: number | null } = {}): BranchSuite => ({ state, at: AT, age: 720, corrections: null, ...fields });
 const NOT_RUN: BranchSuite = { state: "none", at: null, age: null, corrections: null, missing: "not run" };
 
 /** What a record of these fields, read from its file's text, says of TIP. */
@@ -57,10 +57,10 @@ test("SND-R3: no record, or one that can't be read, is a suite not run, never a 
   }
 });
 
-test("SND-R3: a project names a suite by a suiteCommand that holds a command; settings that can't be read count as naming one", () => {
+test("SND-R3: a project names no suite only when its settings are read and their suiteCommand is absent or null", () => {
   assert.equal(namesSuite('{"suiteCommand": "npm run e2e"}'), true);
-  for (const text of [null, "{}", '{"suiteCommand": null}', '{"suiteCommand": " "}', '{"fullCheckCommand": "x"}']) assert.equal(namesSuite(text), false, String(text));
-  for (const text of [undefined, "{", "[]"]) assert.equal(namesSuite(text), true, String(text));
+  for (const text of ["{}", '{"suiteCommand": null}', '{"fullCheckCommand": "x"}']) assert.equal(namesSuite(text), false, String(text));
+  for (const text of [null, undefined, "{", "[]", ...[" ", "", 5, true, []].map((suiteCommand) => JSON.stringify({ suiteCommand }))]) assert.equal(namesSuite(text), true, String(text));
 });
 
 /** Branches given as [name, base], each passed by the full check unless `facts` says otherwise. */
@@ -98,10 +98,9 @@ const stateWith = (suite?: BranchSuite): PresentState => ({
 const planOf = (suite?: BranchSuite): SendPlan => sendPlan([ENTRY], { ...stateWith(suite), main: OLDER, project: "shop", at: NOW });
 
 test("SND-R5: a branch is ready only when the suite passed at its tip, and so is its base", () => {
-  const states: SuiteState[] = ["older-tip", "failed", "correcting", "failing", "none"];
-  for (const state of states) {
-    const suites = new Map([["feat/a", suiteOf("passed")], ["feat/b", suiteOf(state)], ["feat/c", suiteOf("passed")]]);
-    assert.deepEqual(branchesOf(STACK, { suites }).map(({ notReady }) => notReady), [[], ["no suite passed at its tip"], ["its base feat/b isn't ready"]], state);
+  for (const suite of [suiteOf("older-tip"), suiteOf("failed"), suiteOf("correcting"), suiteOf("failing"), NOT_RUN]) {
+    const suites = new Map([["feat/a", suiteOf("passed")], ["feat/b", suite], ["feat/c", suiteOf("passed")]]);
+    assert.deepEqual(branchesOf(STACK, { suites }).map(({ notReady }) => notReady), [[], ["no suite passed at its tip"], ["its base feat/b isn't ready"]], suite.state);
   }
 });
 
@@ -123,6 +122,12 @@ test("SND-R3, SND-R4: the list says the suite under the checks, and the document
     checkDocument(branches, { project: "shop", at: NOW, copyAge: 60 }).branches.map(({ suite }) => suite),
     [{ state: "failing", at: AT, corrections: 2 }, { state: "none", at: null, corrections: null }],
   );
+});
+
+test("SND-R4: in a project with a suite, a branch with nothing to send has no suite in the document", () => {
+  const facts = { suites: new Map([["feat/a", suiteOf("passed")]]), nothing: [{ name: "feat/b" }] };
+  const { branches } = checkDocument(branchesOf(STACK.slice(0, 2), facts), { project: "shop", at: NOW, copyAge: 60 });
+  assert.deepEqual(branches.map((branch) => "suite" in branch), [true, false]);
 });
 
 test("SND-R5: --ready says what the suite proved for each branch left out, with the line that asks for it", () => {

@@ -47,15 +47,13 @@ const parsed = (text: string): unknown => {
 };
 
 /**
- * SND-D21: whether the director's settings name a suite. settings: the file's text; null: no file, so none named;
- * undefined: it can't be read. Settings that can't be read, or are no object, count as naming one: nothing says they
- * don't, and --ready keeps out what it can't prove.
+ * SND-D21: whether the director's settings name a suite, asked once the loop has made the suites' folder. settings: the
+ * file's text; null or undefined: missing, or it can't be read. Only settings that are read, with no suiteCommand or a
+ * null one, name none: --ready keeps out what it can't prove.
  */
 export const namesSuite = (settings: string | null | undefined): boolean => {
-  if (settings === null) return false;
-  const value = settings === undefined ? undefined : parsed(settings);
-  if (!isObject(value)) return true;
-  return typeof value.suiteCommand === "string" && value.suiteCommand.trim() !== "";
+  const value = parsed(settings ?? "");
+  return !isObject(value) || (value.suiteCommand ?? null) !== null;
 };
 
 /** SND-R3: a suite's record from its text, or {error}: why it can't be read. */

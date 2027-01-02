@@ -142,7 +142,7 @@ export type DocumentBranch = {
   /** one line each, the checks that couldn't run included */
   problems: string[];
   checks: { state: ChecksState; at: string | null };
-  /** absent when the project names no suite, or its loop doesn't know it */
+  /** absent when the project names no suite, when its loop doesn't know it, or when the branch has nothing to send */
   suite?: DocumentSuite;
   vmWork: string[];
   ready: boolean;
