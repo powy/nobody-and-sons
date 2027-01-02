@@ -992,7 +992,7 @@ const interruptionOf = (paths, project, settings, { tasks, items, pausedAt, dryR
   // waits for, may have moved.
   const isDelivering = settings.correctionsInterrupt && Object.values(tasks).some((task) => task.state === "done" && !isRetired(task));
   const isWatching = isDelivering || (names.length > 0 && stuckCorrections(viewOfLastFetch()).length > 0);
-  const fetched = isWatching && !dryRun ? mailboxTips(paths.checkout, false, BESIDE_A_SESSION) : null;
+  const fetched = isWatching && !dryRun ? mailboxTips(paths.checkout, false, SIDE_EFFECT_FREE_FETCH) : null;
   const view = fetched === null ? viewOfLastFetch() : viewWith(fetched);
   const stuck = stuckCorrections(view);
   const [first] = correctionsDue(view, settings);
@@ -1625,8 +1625,8 @@ const mailboxTips = (checkout, dryRun, flags = []) => {
   }
   return git(checkout, "fetch", "-q", ...flags, "origin").status === 0 ? fetchedTips(checkout) : null;
 };
-/** mailboxTips' `flags` while a session works in the same repository: its FETCH_HEAD is left alone, and no gc starts. */
-const BESIDE_A_SESSION = ["--no-write-fetch-head", "--no-auto-maintenance"];
+/** A fetch that changes nothing but what it was asked for: FETCH_HEAD is left alone, and no gc starts. Beside a session in the same repository, and in a dry run. */
+const SIDE_EFFECT_FREE_FETCH = ["--no-write-fetch-head", "--no-auto-maintenance"];
 
 /** The mailbox's branches and their tips, as last fetched. */
 const fetchedTips = (checkout) => {
@@ -2687,8 +2687,8 @@ const dryRunMain = (checkout, tips) => {
   const tip = tips.get("main");
   if (tip === undefined) return "origin/main";
   if (git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0) return tip;
-  // No ref, no FETCH_HEAD, no maintenance (gc --auto would repack): objects only (review).
-  const fetched = git(checkout, "fetch", "-q", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "refs/heads/main");
+  // No ref either: objects only (review).
+  const fetched = git(checkout, "fetch", "-q", ...SIDE_EFFECT_FREE_FETCH, "--refmap=", "origin", "refs/heads/main");
   return fetched.status === 0 && git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0 ? tip : "origin/main";
 };
 
