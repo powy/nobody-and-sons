@@ -18,6 +18,12 @@ export type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "che
 /** A prepared send. main: the mailbox's main its bases were read against; branches: in the order they would go. */
 export type SendPlan = { version: 1; kind: "send"; project: string; at: string; main: string; branches: PlannedBranch[] };
 
+/** A branch whose open pull request takes these texts. replaces: those GitHub holds, whole (SND-R10). */
+export type RetitledBranch = PlannedBranch & { pullRequest: NonNullable<PlannedBranch["pullRequest"]>; replaces: { title: string; description: string } };
+
+/** A prepared retitle: one branch. */
+export type RetitlePlan = Omit<SendPlan, "kind" | "branches"> & { kind: "retitle"; branches: [RetitledBranch] };
+
 /** A branch that can go, as the approval shows it and sendBranch sends it (pr-batch-io.mjs, readEntries). */
 export type PlanEntry = { name: string; base: string; title: string; body: string; commit: string };
 

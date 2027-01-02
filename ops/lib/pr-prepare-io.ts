@@ -91,3 +91,6 @@ export const runPrepare = (config: object, project: string, branches: string[] |
   const options = { dryRun, bundle, factoryUid, gh, sync, say, timeoutMs, prepare, confirm: () => false };
   return branches ? runBatch(config, project, branches, options) : runReady(config, project, options);
 };
+
+/** SND-R10: the plan of a retitle. */
+export const runPrepareRetitle = (_config: object, _project: string, _branch: string, _options: PrepareOptions): { ok: boolean; error?: string } => ({ ok: false, error: "not built yet" });
