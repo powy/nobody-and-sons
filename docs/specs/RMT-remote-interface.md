@@ -177,7 +177,7 @@ Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the
 | RMT-S9 | Every act made from a remote device is written to a log shown on its own page | RMT-R8 | Usable alone, after S8 | branch `feat/ui-audit` | [S9](../reports/RMT/S9_2027-01-02-0648Z_none_ui-audit.md) | reviewed |
 | RMT-S10 | `nbs ui serve` sets up Tailscale Serve for the interface, or prints the lines only the user can run | RMT-R3, RMT-R13 | Usable alone: it changes nothing until the user runs it | branch `feat/ui-serve-step` | [S10](../reports/RMT/S10_2027-01-02-0712Z_none_ui-serve-step.md) | reviewed |
 | RMT-S11 | The interface installs on the phone's home screen | RMT-R10 | Usable alone, after S6 | branch `feat/ui-home-screen` | [S11](../reports/RMT/S11_2027-01-02-0746Z_none_ui-home-screen.md) | reviewed |
-| RMT-S12 | Review of the whole feature, with the fixes it calls for | RMT-R1 to RMT-R13 | Fixes only | | none | todo |
+| RMT-S12 | Review of the whole feature, with the fixes it calls for | RMT-R1 to RMT-R13 | Fixes only | branch `fix/remote-review` | [S12](../reports/RMT/S12_2027-01-02-1220Z_none_remote-review.md) | reviewed |
 | RMT-S13 | Every page but the pair page and the refusals names its factory and switches to the others the host's file lists | RMT-R14 | Usable alone, after S6: without `ui.factories`, only the factory's name is added | | none | todo |
 
 ### Slicing rationale
