@@ -81,6 +81,8 @@ With `--prepare` (`node ops/nbs.mjs pr <name> <branch>... --prepare`, or `--read
 
 `node ops/nbs.mjs pr <name> --approve <digest>` then sends that plan, bases first, exactly as it is written, without a question or a terminal (SND-R7): giving the digest is the approval, so read the plan first. It sends nothing when the plan is more than 30 minutes old or was used, or when anything it showed has moved since (`main`, a branch, its base, its pull request, its checks); prepare it again then. If it stops half-way, it says what was sent, what wasn't, and the command that prepares the rest. Every send, by the terminal or by a digest, adds one line to `<root>/nbs-instance/state/pr/<name>/sent.jsonl`, which says how it was approved (SND-R11).
 
+A pull request keeps its title and description when its branch gets new commits. `node ops/nbs.mjs pr <name> --retitle <branch>` shows those on GitHub and those the branch's report gives now, asks once on the terminal, then replaces them with `gh pr edit` (SND-R10). It pushes no commit. With `--prepare` it writes a plan instead, which `--approve <digest>` applies under the same rules as a send. When the title, the description or the commits on GitHub change after they were shown, nothing is edited: run it again.
+
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
 The last run stops at the Claude login, which is done by hand once per VM (VM-R9):
