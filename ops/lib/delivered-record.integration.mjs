@@ -28,13 +28,20 @@ const ended = (endedAt) => [{ startedAt: "2026-12-08T07:00:00.000Z", endedAt, re
 const task = (id, fields = {}) => ({ id, branch: `feat/${id}`, state: "done", tip: A, base: "main", attempts: ended("2026-12-08T08:00:00.000Z"), ...fields });
 const record = (id, fields = {}) => ({ id, branch: `feat/${id}`, tip: A, base: "main", pushedAt: "2026-12-08T08:00:00.000Z", ...fields });
 
+// One date for every file: tasks that started together are listed by their files' dates, which two worlds must share.
+const COPIED = new Date("2026-12-08T11:00:00Z");
+
 /** A project whose state copy holds these files of tasks/ and delivered/, by id. */
 const world = ({ tasks = {}, delivered = null }) => {
   const project = `d${count++}`;
   const { state, staging } = workspacePaths(config, project);
   const put = (folder, files) => {
     mkdirSync(join(state, folder), { recursive: true });
-    for (const [id, value] of Object.entries(files)) writeFileSync(join(state, folder, `${id}.json`), JSON.stringify(value));
+    for (const [id, value] of Object.entries(files)) {
+      const path = join(state, folder, `${id}.json`);
+      writeFileSync(path, JSON.stringify(value));
+      utimesSync(path, COPIED, COPIED);
+    }
   };
   put("tasks", tasks);
   if (delivered !== null) put("delivered", delivered);
