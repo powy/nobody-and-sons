@@ -4,6 +4,7 @@
 // its PR against its base. Nothing reaches GitHub before the approval. The other forms of nbs pr share its steps: the
 // sync first, the sync's lock, the checks (readBatch), and the send with its line in the log.
 import { existsSync } from "node:fs";
+import { failed } from "./bundle-wrappers-io.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { approvalLines, batchOrder, sendLines } from "./pr-batch-plan.mjs";
@@ -76,17 +77,18 @@ const sharedCommitProblems = (staging, { open, hasMain, above }, below, toSend) 
   // One git per branch, not per pair: the sync's lock is held, and the VM decides how many branches there are.
   const commitsOf = (name) => {
     const listed = stagingGit(staging, ["rev-list", `${HEADS}${name}`, ...(hasMain ? ["--not", `${HEADS}main`] : [])]);
-    if (listed.status !== 0) throw new Error(`${name}'s commits can't be read: ${listed.error?.message ?? listed.stderr.trim()}`);
+    if (listed.status !== 0) throw new Error(`${name}'s commits can't be read: ${failed(listed)}`);
     return new Set(listed.stdout.split("\n").filter(Boolean));
   };
-  const commits = new Map((toSend.length ? open : []).map((name) => [name, commitsOf(name)]));
-  return toSend.flatMap((name) => {
+  // The branches it isn't built on, and that aren't built on it: a stack costs nothing.
+  const pairs = toSend.flatMap((name) => {
     const over = above(name);
-    return open
-      .filter((other) => other !== name && !below.get(name).has(other) && !over.has(other))
-      .filter((other) => !commits.get(name).isDisjointFrom(commits.get(other)))
-      .map((other) => problem(name, `${name} shares commits with ${other} that aren't in main, without being built on its tip (built on an older ${other}?): merge ${other} into ${name} in the VM, then run again (nothing was pushed)`));
+    return open.filter((other) => other !== name && !below.get(name).has(other) && !over.has(other)).map((other) => [name, other]);
   });
+  const commits = new Map([...new Set(pairs.flat())].map((name) => [name, commitsOf(name)]));
+  return pairs
+    .filter(([name, other]) => !commits.get(name).isDisjointFrom(commits.get(other)))
+    .map(([name, other]) => problem(name, `${name} shares commits with ${other} that aren't in main, without being built on its tip (built on an older ${other}?): merge ${other} into ${name} in the VM, then run again (nothing was pushed)`));
 };
 
 /**
