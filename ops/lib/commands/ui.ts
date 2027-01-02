@@ -19,18 +19,20 @@ export const ui: CommandModule = {
     "  ui pair [--actions] [--name <text>]      a one-time code that lets one device (a phone) into the interface from the tailnet, to read, or to act with --actions",
     "  ui devices                               the paired devices: name, login, rights, paired on, last seen",
     "  ui unpair <name>                         remove a paired device: the interface refuses it from its next request",
+    "  ui serve [--off]                         let Tailscale Serve bring the tailnet to the interface (ui.remote), or stop it with --off",
   ],
-  spec: { actions: ["pair", "devices", "unpair"], actionOptional: true, target: "a device's name", targetAction: "unpair", port: true },
-  options: { port: { type: "string" }, foreground: { type: "boolean" }, actions: { type: "boolean" }, name: { type: "string" } },
+  spec: { actions: ["pair", "devices", "unpair", "serve"], actionOptional: true, target: "a device's name", targetAction: "unpair", port: true },
+  options: { port: { type: "string" }, foreground: { type: "boolean" }, actions: { type: "boolean" }, off: { type: "boolean" }, name: { type: "string" } },
   checks: {
     options: [
       ({ values, named }) => (values.actions && named !== "ui pair" ? "--actions is only for nbs ui pair" : null),
+      ({ values, named }) => (values.off && named !== "ui serve" ? "--off is only for nbs ui serve" : null),
       ({ values, named }) => (values.name !== undefined && named !== "ui pair" ? "--name is only for nbs ui pair" : null),
     ],
     afterArguments: [
       ({ values, named }) => (values.port !== undefined && named !== "ui" ? `nbs ${named} has no --port` : null),
       ({ values, named }) => (values.foreground && named !== "ui" ? `nbs ${named} has no --foreground` : null),
-      ({ values, command, action, named }) => (values["dry-run"] && command === "ui" && action ? `nbs ${named} has no --dry-run` : null),
+      ({ values, command, action, named }) => (values["dry-run"] && command === "ui" && action && action !== "serve" ? `nbs ${named} has no --dry-run` : null),
       ({ values, named }) => (values["dry-run"] && named === "ui" ? "nbs ui has no --dry-run: it changes nothing by itself" : null),
     ],
     last: [
@@ -109,7 +111,44 @@ const runUnpair = async (context: CommandContext): Promise<number> => {
   return 0;
 };
 
-/** RMT-R1: prints the link of the running service, or why there is none (exit 1); with --foreground, serves in this terminal; with pair, devices or unpair, see their own runs. */
+/** RMT-R3: brings the tailnet to the interface through Tailscale Serve, or with --off stops it; a dry run prints what would run. A stop or a failure is exit 1. */
+const runServe = async ({ config, commandLine, say, complain, dryRun }: CommandContext): Promise<number> => {
+  const { offPlan, OPERATOR_LINE, setUpPlan } = await import("../ui-serve-plan.ts");
+  const { askTailscale, runTailscale } = await import("../ui-serve-io.ts");
+  const remoteName = (config.ui as { remote: Remote } | undefined)?.remote?.name ?? null;
+  const target = `http://${UI_ADDRESS}:${DEFAULT_UI_PORT}`;
+  const look = () => (commandLine.off ? offPlan({ target, tailscale: askTailscale() }) : setUpPlan({ remoteName, target, tailscale: askTailscale() }));
+  const plan = look();
+  if (plan.kind === "stop") {
+    complain(`nbs ui serve: ${plan.why}`);
+    return 1;
+  }
+  const served = `https://${remoteName}/ reaches the interface, for the devices paired with it (nbs ui pair).`;
+  const done = commandLine.off ? "Tailscale Serve brings nothing to the interface on port 443." : served;
+  if (plan.kind === "nothing") {
+    say(`Nothing to do. ${done}`);
+    return 0;
+  }
+  for (const args of plan.commands) {
+    say(`${dryRun ? "Would run" : "Running"}: tailscale ${args.join(" ")}`);
+    const failure = dryRun ? null : runTailscale(args);
+    if (failure) {
+      complain(`nbs ui serve: tailscale failed: ${failure}${plan.operatorKnown ? "" : `. If it was refused, run this once, then this command again: ${OPERATOR_LINE}`}`);
+      return 1;
+    }
+  }
+  if (dryRun) return 0;
+  // Read again: what is said below is what Tailscale says now, not what was asked of it.
+  const after = look();
+  if (after.kind !== "nothing") {
+    complain(`nbs ui serve: tailscale reported no error, but tailscale serve status doesn't show the change${after.kind === "stop" ? `: ${after.why}` : ""}`);
+    return 1;
+  }
+  say(done);
+  return 0;
+};
+
+/** RMT-R1: prints the link of the running service, or why there is none (exit 1); with --foreground, serves in this terminal; with pair, devices, unpair or serve, see their own runs. */
 export const run: CommandRun = async (context) => {
   const { config, commandLine, say, complain } = context;
   // Imported here, not at the top: see CommandRun.
@@ -125,6 +164,7 @@ export const run: CommandRun = async (context) => {
   if (commandLine.action === "pair") return runPair(context);
   if (commandLine.action === "devices") return runDevices(context);
   if (commandLine.action === "unpair") return runUnpair(context);
+  if (commandLine.action === "serve") return runServe(context);
   if (commandLine.foreground) {
     const { serveUi } = await import("../ui-server.mjs");
     const port = Number(commandLine.port);
