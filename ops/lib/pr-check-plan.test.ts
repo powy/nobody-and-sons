@@ -4,6 +4,7 @@ import type { BatchFacts, HeadPlace } from "./pr-check-plan.ts";
 import { checkDocument, checkLines, checkedBranches } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
 import { branchChecks } from "./pr-checks-plan.ts";
+import { conflictIn, conflictText } from "./pr-conflicts-plan.ts";
 import { nameProblems, notChecked, problem } from "./pr-problems-plan.ts";
 
 // SND-R2: what nbs pr --check prints: each branch's line, its pull request, its problems, then the count.
@@ -288,7 +289,7 @@ test("SND-R4: a stack as one document: each branch with every field of the contr
     at: NOW,
     copyAge: 4800,
     branches: [
-      { branch: "feat/a", tip: tipA, base: "main", title: "feat(send): list", problems: [], checks: { state: "full-pass", at: "2026-12-24T09:48:00Z" }, vmWork: ["it can't follow main: conflicts in a.ts"], ready: true, notReady: [], pullRequest: null },
+      { branch: "feat/a", tip: tipA, base: "main", title: "feat(send): list", problems: [], checks: { state: "full-pass", at: "2026-12-24T09:48:00Z" }, vmWork: ["it can't follow main: conflicts in a.ts"], ready: true, notReady: [], conflicts: [], pullRequest: null },
       {
         branch: "feat/b",
         tip: tipB,
@@ -299,6 +300,7 @@ test("SND-R4: a stack as one document: each branch with every field of the contr
         vmWork: ["its tip will move: a correction is waiting"],
         ready: false,
         notReady: ["no full check at its tip", "work waiting in its VM"],
+        conflicts: [],
         pullRequest: { number: 123, url: "https://example.invalid/pr/123", head: headB },
       },
     ],
@@ -316,7 +318,7 @@ test("SND-R4: a problem is one line of text, a check that couldn't run is said a
     checks: new Map([["fix/untitled", branchChecks(null, TIP, NOW)]]),
   });
   const none = { state: "none", at: null };
-  const unknown = { base: null, title: null, checks: none, vmWork: [], ready: false, notReady: ["1 problem"], pullRequest: null };
+  const unknown = { base: null, title: null, checks: none, vmWork: [], ready: false, notReady: ["1 problem"], conflicts: [], pullRequest: null };
   const [missing, untitled] = document.branches;
   assert.equal(document.copyAge, null);
   assert.deepEqual(missing, { branch: "feat/none", tip: null, problems: ["the mailbox has no branch feat/none", "not checked: its title (no such branch)"], ...unknown });
@@ -374,4 +376,32 @@ test("SND-R4: the text and the document say the same of one value", () => {
     for (const text of problems) assert.ok(lines.includes(`  problem: ${text}`), text);
     if (notReady.length) assert.ok(lines.includes(`  not ready: ${notReady.join("; ")}`), notReady.join("; "));
   }
+});
+
+test("SND-R13: a conflict is the last line before the branch's readiness, in the document too, and is no problem", () => {
+  const facts: Partial<BatchFacts> = {
+    names: ["feat/a"],
+    entries: [{ name: "feat/a", title: "feat: a" }],
+    bases: [{ name: "feat/a", base: "main" }],
+    tips: new Map([["feat/a", TIP]]),
+    checks: new Map([["feat/a", PASSED]]),
+    unmergeable: new Map([["feat/a", conflictIn("main", ["x\ny", "b"])]]),
+  };
+  const lines = linesOf(facts);
+  assert.equal(lines.at(-3), `  ${conflictText(conflictIn("main", ["x\ny", "b"]))}`);
+  assert.deepEqual(lines.slice(-2), ["  not ready: conflicts with main", "1 not ready"]);
+  const [branch] = documentOf(facts).branches;
+  assert.deepEqual([branch?.conflicts, branch?.notReady, branch?.problems], [[{ with: "main", files: ["x\ny", "b"], more: 0 }], ["conflicts with main"], []]);
+});
+
+test("SND-R13: conflicts that weren't checked are said once, before the branches", () => {
+  const facts: Partial<BatchFacts> = { names: ["feat/a"], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]), checks: new Map([["feat/a", PASSED]]) };
+  const lines = checkLines(checked(facts), 60, { mergesSkipped: "this git is too old" });
+  assert.equal(lines.filter((line) => /conflicts.*not checked: this git is too old/.test(line)).length, 1);
+  assert.ok(lines.findIndex((line) => /not checked: this git/.test(line)) < lines.findIndex((line) => line.startsWith("feat/a")));
+});
+
+test("SND-R13: a merge git couldn't make is no conflict of the document, whose branch isn't ready", () => {
+  const [branch] = documentOf({ names: ["feat/a"], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]), checks: new Map([["feat/a", PASSED]]), unmergeable: new Map([["feat/a", { error: "fatal: x" }]]) }).branches;
+  assert.deepEqual([branch?.conflicts, branch?.ready, branch?.notReady.length], [[], false, 1]);
 });

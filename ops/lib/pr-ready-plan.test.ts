@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import type { BatchFacts, CheckedBranch, HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import { checkedBranches } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
+import { conflictIn } from "./pr-conflicts-plan.ts";
+import type { Unmergeable } from "./pr-conflicts-plan.ts";
 import { notChecked, problem } from "./pr-problems-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
 import { choiceLine, endOf, lastEndedPr, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
@@ -192,4 +194,34 @@ test("SND-R9: work in its VM leaves a branch and those built on it out, and is s
     ],
   ]);
   assert.equal(leftOutLines("shop", judged([["feat/a", "main"]], { vmWork: several }))[1], "    feat/a: work waiting in its VM (vm: its tip will move: a correction is waiting; its tip will move: an upkeep is due)");
+});
+
+test("SND-R13, SND-R5: a branch that conflicts isn't ready, and --ready says with what and where", () => {
+  const unmergeable = new Map([["feat/a", conflictIn("fix/b", ["x.ts", "y.ts"])]]);
+  const branches: Array<[string, string]> = [["feat/a", "main"], ["fix/b", "main"]];
+  assert.deepEqual(reasons(branches, { unmergeable }), { "feat/a": ["conflicts with fix/b"], "fix/b": [] });
+  const [, line] = leftOutLines("shop", judged(branches, { unmergeable }));
+  assert.match(line ?? "", /^ {4}feat\/a: conflicts with fix\/b.*x\.ts, y\.ts/);
+  assert.deepEqual(reasons(branches, { unmergeable, problems: [problem("feat/a", "no title")] })["feat/a"], ["1 problem"]);
+});
+
+test("SND-R13: a branch git can't merge isn't ready either", () => {
+  const [reason, ...others] = reasons([["feat/a", "main"]], { unmergeable: new Map([["feat/a", { error: "fatal: x" }]]) })["feat/a"] ?? [];
+  assert.match(reason ?? "", /merge/);
+  assert.deepEqual(others, []);
+});
+
+test("SND-R13: no branch above one that conflicts is ready, though the open pull requests between them hold their tips", () => {
+  const stack: Array<[string, string]> = [["feat/one", "main"], ["feat/two", "feat/one"], ["feat/three", "feat/two"]];
+  const facts = { unmergeable: new Map([["feat/one", conflictIn("main", ["a"])]]), pullRequests: new Map([["feat/one", openPr(5, "same")], ["feat/two", openPr(6, "same")]]) };
+  const found = reasons(stack, facts);
+  assert.ok(found["feat/two"]?.includes("its base feat/one isn't ready"), String(found["feat/two"]));
+  assert.deepEqual(found["feat/three"], ["its base feat/two isn't ready"]);
+});
+
+test("SND-R13: a branch left out says its conflict once, then the files, or git's words", () => {
+  const lineOf = (why: Unmergeable): string | undefined => leftOutLines("shop", judged([["feat/a", "main"]], { unmergeable: new Map([["feat/a", why]]) }))[1];
+  assert.equal(lineOf(conflictIn("main", ["a", "b", "c", "d", "e", "f"])), "    feat/a: conflicts with main (files: a, b, c, d, e and 1 more)");
+  assert.equal(lineOf(conflictIn("main", [])), "    feat/a: conflicts with main");
+  assert.equal(lineOf({ error: "fatal: x" }), "    feat/a: git can't merge it (git: fatal: x)");
 });

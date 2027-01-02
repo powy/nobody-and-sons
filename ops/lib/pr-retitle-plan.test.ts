@@ -19,6 +19,7 @@ const PLANNED: RetitledBranch = {
   basePullRequest: null,
   checks: { state: "none", at: null },
   vmWork: [],
+  conflicts: [],
   replaces: { title: "feat(send): list", description: "Why it lists.\n" },
 };
 const planned = (change: Partial<RetitledBranch>): RetitledBranch => ({ ...PLANNED, ...change });

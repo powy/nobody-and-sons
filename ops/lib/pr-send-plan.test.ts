@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { OpenPullRequest } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
+import { conflictIn } from "./pr-conflicts-plan.ts";
 import type { VmWork } from "./pr-vm-work-plan.ts";
 import type { SendPlan } from "./pr-send-plan.ts";
 import { canonicalJson, outdatedPlanFiles, planDigest, sendPlan, unfinishedPlanName } from "./pr-send-plan.ts";
@@ -25,8 +26,8 @@ test("SND-R6: the plan holds main's commit, and each branch in order with its ti
     at: AT,
     main: MAIN,
     branches: [
-      { branch: "feat/a", tip: TIP_A, base: "main", title: "feat(send): list", description: long, pullRequest: null, basePullRequest: null, checks: { state: "none", at: null }, vmWork: [] },
-      { branch: "feat/b", tip: TIP_B, base: "feat/a", title: "fix(send): keep", description: "- fix(send): keep\n", pullRequest: null, basePullRequest: null, checks: { state: "none", at: null }, vmWork: [] },
+      { branch: "feat/a", tip: TIP_A, base: "main", title: "feat(send): list", description: long, pullRequest: null, basePullRequest: null, checks: { state: "none", at: null }, vmWork: [], conflicts: [] },
+      { branch: "feat/b", tip: TIP_B, base: "feat/a", title: "fix(send): keep", description: "- fix(send): keep\n", pullRequest: null, basePullRequest: null, checks: { state: "none", at: null }, vmWork: [], conflicts: [] },
     ],
   });
 });
@@ -92,4 +93,14 @@ test("SND-R6: outdated are the plans, and the unfinished files of a killed run, 
     { name: `${digest}.json.bak`, modifiedAt: hoursBefore(100) },
   ];
   assert.deepEqual(outdatedPlanFiles(files, now), [`${digest}.json`, unfinishedPlanName(digest, 4242)]);
+});
+
+test("SND-R13: a branch of the plan has its conflict, as the document gives it", () => {
+  const plan = sendPlan([ENTRY_A, ENTRY_B], { project: "shop", at: AT, main: MAIN, ...NOTHING, unmergeable: new Map([["feat/b", conflictIn("feat/a", ["a.ts"])]]) });
+  assert.deepEqual(plan.branches.map(({ conflicts }) => conflicts), [[], [{ with: "feat/a", files: ["a.ts"], more: 0 }]]);
+});
+
+test("SND-R13: a merge git couldn't make is no conflict of the plan", () => {
+  const [branch] = sendPlan([ENTRY_A], { project: "shop", at: AT, main: MAIN, ...NOTHING, unmergeable: new Map([["feat/a", { error: "fatal: x" }]]) }).branches;
+  assert.deepEqual(branch?.conflicts, []);
 });

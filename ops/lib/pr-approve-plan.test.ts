@@ -6,6 +6,7 @@ import type { HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
 import { planDigest, sendPlan } from "./pr-send-plan.ts";
 import type { PlanEntry, SendPlan } from "./pr-send-plan.ts";
+import { conflictIn } from "./pr-conflicts-plan.ts";
 import type { VmWork } from "./pr-vm-work-plan.ts";
 
 // SND-R7: whether a prepared plan may still be sent: its file, its age, and what moved since.
@@ -172,9 +173,19 @@ test("SND-R7, SND-D5: another version, kind or project, or a field that isn't a 
     ["a base's pull request", withBranch({ basePullRequest: { number: 5, url: null, head: "x" } })],
     ["checks", withBranch({ checks: { state: "fine", at: null } })],
     ["work", withBranch({ vmWork: [3] })],
+    ["no conflicts", JSON.parse(JSON.stringify(withBranch({ conflicts: undefined })))],
+    ["a conflict with no branch's name", withBranch({ conflicts: [{ with: "--web", files: [], more: 0 }] })],
+    ["a conflict's files", withBranch({ conflicts: [{ with: "main", files: [3], more: 0 }] })],
+    ["a conflict's count", withBranch({ conflicts: [{ with: null, files: [], more: -1 }] })],
   ];
   for (const [what, value] of refused) {
     const read = reading(value);
     assert.ok("error" in read && /nothing was sent/.test(read.error), what);
   }
+});
+
+test("SND-R13, SND-R7: a plan's conflicts are read back, and aren't compared: the same tips on the same main conflict the same way", () => {
+  const plan = sendPlan(BOTH, { ...stateOf(BOTH), main: MAIN, project: "shop", at: AT, unmergeable: new Map([["feat/a", conflictIn("main", ["a"])], ["feat/b", conflictIn(null, ["b"])]]) });
+  assert.deepEqual(reading(plan), { plan });
+  assert.deepEqual(planDifferences(plan, stateOf(BOTH)), []);
 });

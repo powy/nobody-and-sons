@@ -9,8 +9,10 @@ import { approvalLines, batchOrder, sendLines } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, pullRequestsByName, pullRequestsFromOneList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
 import { unprovenLines } from "./pr-checks-plan.ts";
+import { readMerges } from "./pr-conflicts-io.ts";
+import { conflictNotes } from "./pr-conflicts-plan.ts";
 import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
-import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
+import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, reasonOf, shownValue } from "./pr-problems-plan.ts";
 import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
@@ -202,14 +204,16 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
  * SND-R1, SND-D9: every check on every branch, from one fresh bundle; what concerns the whole run is {error}. Else
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
  * not known), nothing (those already in main), names, main (the mailbox's commit, null without one), tips (name → the
- * mailbox's commit), pullRequests (name → its open PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless readEnded), checks (each branch to
+ * mailbox's commit), pullRequests (name → its open PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless judging), checks (each branch to
  * send → what its checks record proves), copyAge, vmWork (each branch to send → the work its VM still has on it)
- * and tasksUnread (some task files weren't read) (SND-R3, SND-R9: information, never a problem)}. named: only names the gate accepts; null: every branch of the
- * mailbox not in its main, by name (SND-R2).
- * timeoutMs: the limit of each gh call (none: waits). readEnded: how each branch's last PR ended is read too: only for
- * what judges a branch ready, never for a send of named branches.
+ * and tasksUnread (some task files weren't read) (SND-R3, SND-R9: information, never a problem), and, when judging,
+ * what readMerges gives}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name
+ * (SND-R2).
+ * timeoutMs: the limit of each gh call (none: waits). judging: how each branch's last PR ended, and which branches conflict
+ * (SND-R13), are read too: for --check and --ready, and for a --prepare of named branches (SND-D20), never for named
+ * branches approved on the terminal, nor their dry run.
  */
-export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs, readEnded = false }) => {
+export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs, judging = false }) => {
   const paths = workspacePaths(config, project);
   let refs;
   try {
@@ -242,10 +246,10 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
       return { name, sent: true, ancestors: open.filter((other) => other !== name && canBeBase(other) && under.has(other)) };
     }),
   ]);
-  const read = readEntries(config, project, prsOf, refs, order, sentBases, readEnded);
+  const read = readEntries(config, project, prsOf, refs, order, sentBases, judging);
   if (read.error) return read;
   const baseless = toSend.filter((name) => !order.some((placed) => placed.name === name));
-  return {
+  const facts = {
     problems: [
       ...missing,
       ...sentBaseFacts.problems,
@@ -267,6 +271,12 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     ...readBranchChecks(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
     ...readVmWork(config, project, toSend),
   };
+  if (!judging) return facts;
+  try {
+    return { ...facts, ...readMerges(paths.staging, facts, timeoutMs) };
+  } catch (error) {
+    return { error: `the merges that look for conflicts can't be made: ${reasonOf(error)}` };
+  }
 };
 
 /**
@@ -391,7 +401,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   if (!accepted.length) return stopWithProblems(refusedNames);
   const stopped = syncFirst(config, project, { dryRun, sync, say, promptless: prepare !== undefined, timeoutMs });
   if (stopped) return stop(stopped);
-  const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh, timeoutMs }));
+  const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh, timeoutMs, judging: prepare !== undefined }));
   if (read.error) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
   if (dryRun && !prepare) return sayDryRun(config, project, names, { ...read, problems }, say);
@@ -402,7 +412,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     return { ok: true };
   }
   const sending = entries.map(({ name }) => name);
-  const notes = [...unprovenLines(sending, read), ...vmWorkLines(sending, read)];
+  const notes = [...unprovenLines(sending, read), ...vmWorkLines(sending, read), ...conflictNotes(sending, read)];
   const listed = [...entries, ...nothing];
   if (prepare) return prepare({ entries, lines: sendLines(project, listed, notes), read });
   return sendApproved(config, project, entries, approvalLines(project, listed, notes), { gh, confirm, say });

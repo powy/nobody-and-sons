@@ -6,6 +6,7 @@ import { COMMAND_LIMIT_MS } from "./limited-run.ts";
 import { mainNote, readBatch, underSyncLock } from "./pr-batch-io.mjs";
 import { checkDocument, checkLines, checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts, CheckDocument } from "./pr-check-plan.ts";
+import { mergesSkippedLines } from "./pr-conflicts-plan.ts";
 import { branchRefusal, printable } from "./pr-plan.mjs";
 import { nameProblems, problemLines, problemsHeadline } from "./pr-problems-plan.ts";
 import { syncChecks } from "./pr-sync-io.mjs";
@@ -53,14 +54,14 @@ export const runCheck = (config: object, project: string, branches: string[], { 
   if (refusal) return stop(refusal);
   const note = mainNote(config, project, { promptless: true, timeoutMs });
   if (note) say(note);
-  const read: { error: string } | (BatchFacts & { error?: undefined }) = underSyncLock(config, project, () => readBatch(config, project, names.length ? accepted : null, { bundle, factoryUid, gh, timeoutMs, readEnded: true }));
+  const read: { error: string } | (BatchFacts & { error?: undefined }) = underSyncLock(config, project, () => readBatch(config, project, names.length ? accepted : null, { bundle, factoryUid, gh, timeoutMs, judging: true }));
   if (read.error !== undefined) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
   const facts: BatchFacts = { ...read, names: names.length ? names : read.names, problems };
   if (sayDocument) {
-    // The document has no field for it.
-    unreadTasksLines(read.tasksUnread).forEach((line) => say(line.trim()));
+    // The document has no field for them.
+    [...unreadTasksLines(read.tasksUnread), ...mergesSkippedLines(read.mergesSkipped)].forEach((line) => say(line.trim()));
     sayDocument(documentOf(facts));
-  } else checkLines(checkedBranches(facts), read.copyAge, read.tasksUnread).forEach(say);
+  } else checkLines(checkedBranches(facts), read.copyAge, read).forEach(say);
   return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
 };

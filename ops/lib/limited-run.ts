@@ -6,7 +6,8 @@ import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from "node:
 /** SND, Constraints: what each network or wrapper command gets, as the timer's service. */
 export const COMMAND_LIMIT_MS = 10 * 60 * 1000;
 
-const inWords = (milliseconds: number): string => (milliseconds % 60_000 === 0 ? `${milliseconds / 60_000} min` : `${milliseconds / 1000} s`);
+/** A time limit as a message gives it. */
+export const inWords = (milliseconds: number): string => (milliseconds % 60_000 === 0 ? `${milliseconds / 60_000} min` : `${milliseconds / 1000} s`);
 
 /**
  * spawnSync, ended after timeoutMs (none: never), its error then saying so in words. SIGKILL by default, which no
