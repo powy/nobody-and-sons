@@ -55,6 +55,12 @@ export const followOrder = (tasks, merged) => {
   return open.reduce((order, task) => [...order, ...chainOf(task, new Set(order)).filter((id) => !order.includes(id))], []);
 };
 
+/** FLW-R5, R6: whether a mark or an upkeep was made for this very pair of tips, the branch's and its base's. */
+const isForPair = (mark, { branchTip, baseTip }) => mark !== undefined && mark.tip === branchTip && mark.baseTip === baseTip;
+
+/** FLW-R6: whether a task is marked as not following its base at this very pair of tips: a tip that moved is tried again. */
+export const isMarkedAt = (task, pair) => isForPair(task.notFollowing, pair);
+
 /**
  * FLW-R4, R6: "current" when the base's tip is in the branch; "held" when this same pair (the branch's tip, the base's
  * tip) was already found unable to follow; else "refresh". `branchTip`: the branch's tip as the mailbox has it (the
@@ -63,8 +69,8 @@ export const followOrder = (tasks, merged) => {
 export const followDecision = ({ task, contained, baseTip, branchTip = task.tip }) => {
   if (contained) return "current";
   // FLW-R5: an upkeep due or running for this pair holds it too.
-  const samePair = (mark) => mark !== undefined && mark.tip === branchTip && mark.baseTip === baseTip;
-  return samePair(task.notFollowing) || samePair(task.upkeep) ? "held" : "refresh";
+  const pair = { branchTip, baseTip };
+  return isMarkedAt(task, pair) || isForPair(task.upkeep, pair) ? "held" : "refresh";
 };
 
 /**
