@@ -212,7 +212,7 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, 
   const { title, content } = titled;
   const head = run("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout }).stdout.trim();
   if (head === `refs/heads/${branch}`) return stop(`${branch} is checked out in ${checkout}: switch to another branch, then run again`);
-  return sendBranch(config, project, branch, { base, gh, say, title, content, commit });
+  return sendBranch(config, project, branch, { base, gh, say, title, body: fitBody(prBody(content)), commit });
 };
 
 /**
@@ -257,47 +257,70 @@ export const userRun = (command, args, options) => run(command, args, options);
 /** A git command in the user's checkout, with the user's filtered environment (review of the batch). */
 export const checkoutGit = (config, project, args) => run("git", args, { cwd: checkoutPath(config, project) });
 
+/** Why a push to origin wouldn't go to the host file's repo, where gh opens the PR, or null; not checked without one declared. */
+const originRefusal = (checkout, { owner, repo }) => {
+  if (!owner || !repo) return null;
+  const elsewhere = `not github.com/${owner}/${repo} (the host file's): nothing was pushed`;
+  const origin = run("git", ["remote", "get-url", "origin"], { cwd: checkout }).stdout.trim();
+  if (!isProjectRemote(origin, owner, repo)) return `${checkout}'s origin is ${origin || "missing"}, ${elsewhere}`;
+  // SND-R7: git pushes to each of its push addresses, which may be others than the one it fetches from.
+  const addresses = run("git", ["remote", "get-url", "--push", "--all", "origin"], { cwd: checkout }).stdout.split("\n").filter(Boolean);
+  const other = addresses.length ? addresses.find((address) => !isProjectRemote(address, owner, repo)) : "no address";
+  return other === undefined ? null : `${checkout}'s origin pushes to ${other}, ${elsewhere}`;
+};
+
+/** The number of the PR whose address gh pr create printed, or null. */
+const createdNumber = (printed) => {
+  const number = /\/(\d+)\s*$/.exec(printed)?.[1];
+  return number === undefined ? null : Number(number);
+};
+
 /**
  * PRM-R1: the branch into the checkout, pushed, its PR opened against its base (or the open one said). commit: the
  * approved tip (PRM-D16): what is pushed, whatever the staging repo holds by then; it must be the fetched branch or
- * behind it (the gate refuses rewrites), else nothing is pushed.
+ * behind it (the gate refuses rewrites), else nothing is pushed. openPr: the number of the open PR the approval named
+ * (SND-R7): none is created in its place. gitEnv: git's environment for the push, over the user's; timeoutMs: the limit
+ * of the push and of each gh call (none: waits). Returns {ok, error?, pushed: whether the commit reached GitHub,
+ * pullRequest: the number of its PR, null when it isn't known to have one}.
  */
-export const sendBranch = (config, project, branch, { base = "main", gh, say, title, content, commit }) => {
+export const sendBranch = (config, project, branch, { base = "main", gh, say, title, body, commit, openPr, gitEnv, timeoutMs }) => {
+  const notPushed = (error) => ({ ...stop(error), pushed: false, pullRequest: null });
+  const pushedOnly = (error) => ({ ...stop(error), pushed: true, pullRequest: null });
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   const fetched = run("git", ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`], { cwd: checkout });
   if (fetched.status !== 0) {
     const why = failed(fetched);
-    if (/refusing to fetch into/.test(why)) return stop(`${branch} is checked out in a worktree of ${checkout}: ${why}`);
-    if (/non-fast-forward|rejected/.test(why)) return stop(`${checkout}'s ${branch} has diverged from the mailbox's (only a fast-forward is taken): ${why}`);
-    return stop(`${branch} can't be taken into ${checkout}: ${why}`);
+    if (/refusing to fetch into/.test(why)) return notPushed(`${branch} is checked out in a worktree of ${checkout}: ${why}`);
+    if (/non-fast-forward|rejected/.test(why)) return notPushed(`${checkout}'s ${branch} has diverged from the mailbox's (only a fast-forward is taken): ${why}`);
+    return notPushed(`${branch} can't be taken into ${checkout}: ${why}`);
   }
-  if (commit !== undefined && !isOid(commit)) return stop(`${branch}: no approved commit to push: nothing was pushed`);
+  if (commit !== undefined && !isOid(commit)) return notPushed(`${branch}: no approved commit to push: nothing was pushed`);
   if (commit && run("git", ["merge-base", "--is-ancestor", commit, `refs/heads/${branch}`], { cwd: checkout }).status !== 0) {
-    return stop(`${branch} no longer holds the approved commit ${commit}: nothing was pushed`);
+    return notPushed(`${branch} no longer holds the approved commit ${commit}: nothing was pushed`);
   }
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
-  // Review: the push goes where gh opens the PR: origin must be the host file's repo.
-  if (declared.owner && declared.repo) {
-    const origin = run("git", ["remote", "get-url", "origin"], { cwd: checkout }).stdout.trim();
-    if (!isProjectRemote(origin, declared.owner, declared.repo)) return stop(`${checkout}'s origin is ${origin || "missing"}, not github.com/${declared.owner}/${declared.repo} (the host file's): nothing was pushed`);
-  }
+  const wrongOrigin = originRefusal(checkout, declared);
+  if (wrongOrigin) return notPushed(wrongOrigin);
   say(`+ ${shellLine(pushWords(branch, commit))}`);
-  const pushed = run("git", pushWords(branch, commit).slice(1), { cwd: checkout });
-  if (pushed.status !== 0) return stop(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}`);
+  const pushed = run("git", pushWords(branch, commit).slice(1), { cwd: checkout, env: gitEnv, timeoutMs });
+  // A push ended by its limit, or that couldn't be followed to its end, may still have gone through.
+  if (pushed.status !== 0) return notPushed(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}${pushed.error ? "; look on GitHub whether the branch moved" : ""}`);
   // Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first).
   const ghEnv = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
-  const listed = ghList(config, project, gh, ["--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"]);
-  if (listed.error) return stop(listed.error);
+  const listed = ghList(config, project, gh, ["--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"], { timeoutMs });
+  if (listed.error) return pushedOnly(listed.error);
   const open = listed.prs;
+  // SND-R7: merged or closed since the approval: a new PR is not what was approved.
+  if (openPr !== undefined && !open.some(({ number }) => number === openPr)) return pushedOnly(`its pull request #${openPr} is no longer open: its commits were pushed, no new one was opened`);
   if (open.length) {
     say(`a PR is already open for ${branch}: ${open.map((pr) => pr.url).join(", ")} (it has the pushed commits)`);
-    return { ok: true };
+    return { ok: true, pushed: true, pullRequest: openPr ?? open[0].number };
   }
   const words = ghCreateWords(branch, title, base);
   say(`+ ${shellLine(words)}`);
-  const created = run(gh, words.slice(1), { cwd: checkout, input: fitBody(prBody(content)), env: ghEnv });
-  if (created.status !== 0) return stop(`gh pr create failed: ${failed(created)}`);
+  const created = run(gh, words.slice(1), { cwd: checkout, input: body, env: ghEnv, timeoutMs });
+  if (created.status !== 0) return pushedOnly(`gh pr create failed: ${failed(created)}`);
   say(created.stdout.trim());
-  return { ok: true };
+  return { ok: true, pushed: true, pullRequest: createdNumber(created.stdout) };
 };

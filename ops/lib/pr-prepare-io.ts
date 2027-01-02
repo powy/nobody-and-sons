@@ -2,13 +2,12 @@
 // as the user: the checks of a send, then its plan written in the user's state folder instead of a question. It pushes
 // and opens nothing, and never waits for anybody: no prompt, a time limit on each command.
 import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { userStatePaths } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
 import { runBatch } from "./pr-batch-io.mjs";
 import { printable } from "./pr-plan.mjs";
 import { runReady } from "./pr-ready-io.ts";
+import { sendFolders } from "./pr-send-folders.ts";
 import { outdatedPlanFiles, planDigest, planFileName, sendPlan, unfinishedPlanName } from "./pr-send-plan.ts";
 import type { CheckedSend, SendPlan } from "./pr-send-plan.ts";
 import { userStateRefusal } from "./user-state.mjs";
@@ -68,7 +67,7 @@ export const runPrepare = (config: object, project: string, branches: string[] |
   const say = (line: string): void => sayRaw(printable(line));
   const refusal = userStateRefusal(config);
   if (refusal) return { ok: false, error: `${refusal} (nothing was pushed)` };
-  const folder = join(userStatePaths(config, process.env, homedir()).sent, project, "plans");
+  const { plans: folder } = sendFolders(config, project);
   if (!dryRun) removeOutdatedPlans(folder, say);
   const prepare = ({ entries, lines, read }: CheckedSend): { ok: boolean; error?: string } => {
     const { main } = read;

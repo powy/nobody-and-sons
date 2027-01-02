@@ -100,6 +100,7 @@ export const parseCommandLine = (args) => {
     ...(values.check ? { check: true, ...(values.json ? { json: true } : {}) } : {}),
     ...(values.ready ? { ready: true } : {}),
     ...(values.prepare ? { prepare: true } : {}),
+    ...(values.approve === undefined ? {} : { approve: values.approve }),
     ...(spec.taskId ? { taskId, file: values.file ?? null } : {}),
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),

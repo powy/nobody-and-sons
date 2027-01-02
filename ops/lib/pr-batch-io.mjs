@@ -330,17 +330,29 @@ export const syncFirst = (config, project, { dryRun, sync, say, promptless, time
   return null;
 };
 
+/**
+ * PRM-D15, SND-R7: the approved branches sent in order, until one fails. Options: gh, say, and gitEnv and timeoutMs as
+ * sendBranch takes them. Returns {reached: [{branch, tip, base, pullRequest}] (those whose commit is on GitHub, as the
+ * log of sends names them), sent: the names of those sent whole, failure: {name, error}, or null}.
+ */
+export const sendEntries = (config, project, entries, { gh, say, gitEnv, timeoutMs }) => {
+  const reached = [];
+  const sent = [];
+  for (const { name, base, title, body, commit, openPr } of entries) {
+    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the approval.
+    const { ok, error, pushed, pullRequest } = sendBranch(config, project, name, { base, gh, title, body, commit, openPr, say, gitEnv, timeoutMs });
+    if (pushed) reached.push({ branch: name, tip: commit, base, pullRequest });
+    if (!ok) return { reached, sent, failure: { name, error } };
+    sent.push(name);
+  }
+  return { reached, sent, failure: null };
+};
+
 /** PRM-D15: the lines shown, the one question asked, then each branch of entries sent, in order. Returns {ok, error?}. */
 export const sendApproved = (config, project, entries, lines, { gh, confirm, say }) => {
   if (!confirm(lines.map(printable))) return stop("not approved: nothing was pushed");
-  const sent = [];
-  for (const { name, base, title, content, commit } of entries) {
-    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
-    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
-    if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
-    sent.push(name);
-  }
-  return { ok: true };
+  const { sent, failure } = sendEntries(config, project, entries, { gh, say });
+  return failure ? stop(`${failure.name}: ${failure.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`) : { ok: true };
 };
 
 /**
