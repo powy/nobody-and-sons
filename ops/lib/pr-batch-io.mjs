@@ -13,6 +13,7 @@ import { readMerges } from "./pr-conflicts-io.ts";
 import { conflictNotes } from "./pr-conflicts-plan.ts";
 import { endOf, HOLDING_TIP, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, reasonOf, shownValue } from "./pr-problems-plan.ts";
+import { stop } from "./pr-result.ts";
 import { logAct } from "./pr-sent-io.ts";
 import { sendResult } from "./pr-sent-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
@@ -21,7 +22,6 @@ import { vmWorkLines } from "./pr-vm-work-plan.ts";
 import { readBranchChecks, readVmWork } from "./state-copy-io.ts";
 
 const HEADS = "refs/heads/";
-const stop = (error) => ({ ok: false, error: printable(error) });
 
 /** The branches of the mailbox not in its main, and who is built on whom, from the staging repo. */
 const readAncestry = (staging, refs) => {
@@ -348,10 +348,13 @@ export const sayDryRun = (config, project, names, { problems, bases, nothing }, 
   return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
 };
 
+/** Why no form of nbs pr can read the branches, or null: without the split layout. */
+export const layoutRefusal = (config) => (usesWorkspaces(config) ? null : "nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
+
 /** Why no run could send, or null: without the split layout, or the sync (PRM-D21: bases computed on an old main). */
 export const sendRefusal = (config, sync) => {
   if (typeof sync !== "function") return "nbs pr can't run without its sync of main (PRM-D21): nothing was pushed";
-  return usesWorkspaces(config) ? null : "nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)";
+  return layoutRefusal(config);
 };
 
 /**

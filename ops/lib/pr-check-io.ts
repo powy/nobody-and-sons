@@ -1,21 +1,23 @@
 // nbs pr <project> --check (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R4, SND-R12), run as the user: the checks
 // of a batch (pr-batch-io.mjs) and their list. It asks nothing and sends nothing: only the user's copies of the mailbox
 // (the bundle, the staging repo) are refreshed. It never waits for anybody: no prompt, a time limit on each command.
-import { checkoutPath, usesWorkspaces } from "./layout.mjs";
+import { checkoutPath } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
-import { mainNote, readBatch, underSyncLock } from "./pr-batch-io.mjs";
+import { layoutRefusal, mainNote, readBatch, underSyncLock } from "./pr-batch-io.mjs";
 import { checkDocument, checkLines, checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts, CheckDocument } from "./pr-check-plan.ts";
 import { mergesSkippedLines } from "./pr-conflicts-plan.ts";
 import { branchRefusal, printable } from "./pr-plan.mjs";
 import { nameProblems, problemLines, problemsHeadline } from "./pr-problems-plan.ts";
+import { stop } from "./pr-result.ts";
+import type { Result } from "./pr-result.ts";
 import { syncChecks } from "./pr-sync-io.mjs";
 import { unreadTasksLines } from "./pr-vm-work-plan.ts";
 import { readBranchChecks } from "./state-copy-io.ts";
 
 export type CheckOptions = {
   /** has factory write a fresh branches.bundle (ADR-0015's wrapper), within a time limit of its own */
-  bundle: () => { ok: boolean; error?: string };
+  bundle: () => Result;
   factoryUid: number;
   /** the gh command */
   gh: string;
@@ -30,16 +32,15 @@ export type CheckOptions = {
 /** The facts of a check that looked nothing up: every name was refused. */
 const NOTHING_READ: BatchFacts = { names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), lastPullRequests: new Map(), checks: new Map(), copyAge: null, vmWork: new Map() };
 
-const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
-
 /**
  * SND-R2: the list of the problems of `branches`, or of every branch of the mailbox not in its main when none is named.
  * Returns {ok: true} when no branch has a problem; else {ok: false, error}: how many there are, or what stopped the
  * whole run before the list.
  */
-export const runCheck = (config: object, project: string, branches: string[], { bundle, factoryUid, gh, say: sayRaw, sayDocument, timeoutMs = COMMAND_LIMIT_MS }: CheckOptions): { ok: boolean; error?: string } => {
+export const runCheck = (config: object, project: string, branches: string[], { bundle, factoryUid, gh, say: sayRaw, sayDocument, timeoutMs = COMMAND_LIMIT_MS }: CheckOptions): Result => {
   const say = (line: string): void => sayRaw(printable(line));
-  if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
+  const wrongLayout = layoutRefusal(config);
+  if (wrongLayout) return stop(wrongLayout);
   const documentOf = (facts: BatchFacts): CheckDocument => checkDocument(checkedBranches(facts), { project, at: new Date().toISOString(), copyAge: facts.copyAge });
   const names = [...new Set(branches)];
   const refusedNames = nameProblems(names);

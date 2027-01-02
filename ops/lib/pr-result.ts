@@ -1,4 +1,4 @@
-// How a run of nbs pr that prepares, approves or retitles ends (spec docs/specs/SND-send-without-typing.md).
+// How a run of nbs pr ends, whatever its form (spec docs/specs/SND-send-without-typing.md).
 import { printable } from "./pr-plan.mjs";
 
 /** ok false: why, in error, as the user reads it. */
