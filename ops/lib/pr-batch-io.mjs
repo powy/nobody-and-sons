@@ -190,7 +190,7 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
       problems.push(problem(name, `${name}'s open PR #${openPr.number} goes against ${shownValue(openPr.baseRefName)}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`));
     }
     // PRM-D20: the description shown is the one sent.
-    if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
+    if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   return { entries, problems, pullRequests, lastPullRequests };
 };

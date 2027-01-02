@@ -23,7 +23,8 @@ export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number |
 /** SND-Q4: the age in seconds past which the state copy is stale: the hourly pass's period. */
 const STALE_AFTER_SECONDS = 3600;
 
-const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+/** The form of a time nbs pr reads back: ISO 8601, UTC. */
+export const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** The whole seconds from `at` to `now`, negative when `at` is later; null when `at` is no ISO 8601 UTC time. */
 export const secondsSince = (at: string | null, now: string): number | null => {

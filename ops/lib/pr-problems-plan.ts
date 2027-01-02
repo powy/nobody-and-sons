@@ -12,6 +12,9 @@ export type Problem = { branch: string; lines: string[]; notChecked: boolean };
 /** SND's constraint: a value that may come from the mailbox or GitHub, as it is put in a line of the list. */
 export const shownValue = (value: unknown): string => cutValue(oneLine(value));
 
+/** What a caught error says: its message, or the value thrown as text. */
+export const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 /** A problem of one branch: its text, or its lines when it holds commands to run by hand (the first one says the problem). */
 export const problem = (branch: string, text: string | string[]): Problem => ({ branch, lines: [text].flat(), notChecked: false });
 

@@ -1,10 +1,11 @@
 // The log of sends, <state>/pr/<project>/sent.jsonl (spec docs/specs/SND-send-without-typing.md, SND-R11): only ever
 // appended to, by the user's own commands.
-import { closeSync, constants, fstatSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { readPlainFile } from "./host.mjs";
 import { userStatePaths } from "./layout.mjs";
+import { reasonOf } from "./pr-problems-plan.ts";
 import { sendFolders } from "./pr-send-folders.ts";
 import { approvedAt, sentLine } from "./pr-sent-plan.ts";
 import type { SentRecord } from "./pr-sent-plan.ts";
@@ -13,12 +14,21 @@ import { userStateRefusal } from "./user-state.mjs";
 // The log is never cut: past this size a used plan is only said without its date.
 const LOG_MAX = 64 * 1024 * 1024;
 
-/** One line added to a regular file, private, made when missing; a link is never followed. */
+/** Whether the file's last line was cut short (a run killed while it wrote, a full disk). */
+const endsCut = (descriptor: number, size: number): boolean => {
+  if (size === 0) return false;
+  const last = Buffer.alloc(1);
+  readSync(descriptor, last, 0, 1, size - 1);
+  return last[0] !== 0x0a;
+};
+
+/** One line added to a regular file, private, made when missing; a link is never followed. A line cut short is ended first. */
 const appendLine = (path: string, line: string): void => {
-  const descriptor = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  const descriptor = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
   try {
-    if (!fstatSync(descriptor).isFile()) throw new Error("not a regular file");
-    writeFileSync(descriptor, line);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) throw new Error("not a regular file");
+    writeFileSync(descriptor, endsCut(descriptor, stat.size) ? `\n${line}` : line);
   } finally {
     closeSync(descriptor);
   }
@@ -38,7 +48,7 @@ export const logSend = (config: object, project: string, { approved, branches, r
     appendLine(log, sentLine({ at: new Date().toISOString(), kind: "send", project, approved, branches, result }));
     return null;
   } catch (error) {
-    return unwritten(error instanceof Error ? error.message : String(error));
+    return unwritten(reasonOf(error));
   }
 };
 

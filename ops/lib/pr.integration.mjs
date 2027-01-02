@@ -436,3 +436,22 @@ test("SND-R7: an origin pushed to another address than the host file's GitHub re
   git(p.checkout, "config", "--add", "remote.origin.pushurl", p.origin);
   pushesElsewhere();
 });
+
+test("SND-R7: a refused address of origin is said without the credential it holds", () => {
+  const p = fresh();
+  const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
+  const withToken = "https://someone:s3cret@github.com/me/shop.git";
+  const refusedSaying = (words) => {
+    const { ok, error } = runPr(withRepo, p.project, "feat/cart", p.options);
+    assert.equal(ok, false);
+    assert.ok(error.includes(words), error);
+    assert.doesNotMatch(error, /s3cret|someone/);
+    nothingReachedGitHub(p, "feat/cart");
+  };
+  git(p.checkout, "config", "remote.origin.url", "https://github.com/me/shop.git");
+  git(p.checkout, "config", "remote.origin.pushurl", withToken);
+  refusedSaying("origin pushes to https://…@github.com/me/shop.git, not github.com/me/shop");
+  git(p.checkout, "config", "--unset", "remote.origin.pushurl");
+  git(p.checkout, "config", "remote.origin.url", withToken);
+  refusedSaying("origin is https://…@github.com/me/shop.git, not github.com/me/shop");
+});

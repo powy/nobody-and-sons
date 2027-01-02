@@ -497,6 +497,20 @@ test("SND-R11: a line that can't be written is said, and the send stands", () =>
   }
 });
 
+test("SND-R11: after a line cut short, the next send still has a line of its own, and what was there is kept", () => {
+  const p = fresh();
+  const { digest } = prepared(p, ["feat/cart"]);
+  const cut = '{"at":"2026-12-24T10:04:00.000Z","kind":"se';
+  writeFileSync(p.log, cut, { mode: 0o600 });
+  const { ok, error } = approving(p, digest);
+  assert.equal(ok, true, error);
+  const lines = readFileSync(p.log, "utf8").split("\n");
+  assert.deepEqual([lines.length, lines[0], lines[2]], [3, cut, ""]);
+  const { approved, result } = JSON.parse(lines[1]);
+  assert.deepEqual([approved, result], [digest, "sent"]);
+  assert.match(approving(p, digest).error, /^this plan was used on \d{4}-\d\d-\d\d at /);
+});
+
 test("SND-R11: without the instance folder a send on the terminal still goes; the log is said missing, and no folder is made", () => {
   const p = fresh();
   const folder = instanceFolder(config);

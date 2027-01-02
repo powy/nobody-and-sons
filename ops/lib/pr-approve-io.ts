@@ -15,7 +15,7 @@ import type { BatchFacts } from "./pr-check-plan.ts";
 import { unprovenLines } from "./pr-checks-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import type { PrepareOptions } from "./pr-prepare-io.ts";
-import { problemLines } from "./pr-problems-plan.ts";
+import { problemLines, reasonOf } from "./pr-problems-plan.ts";
 import { planFileName } from "./pr-send-plan.ts";
 import type { PlannedBranch, SendPlan } from "./pr-send-plan.ts";
 import { sendFolders } from "./pr-send-folders.ts";
@@ -32,7 +32,6 @@ type ReadFacts = BatchFacts & PresentState & { error?: undefined };
 const PLAN_MAX = 32 * 1024 * 1024;
 
 const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** SND-R7: what a used plan is answered, dated by its line in the log. at: null without one (a send interrupted, or not logged). */
 const usedRefusal = (at: string | null): string => `this plan was used${at === null ? "" : ` on ${at.slice(0, 10)} at ${at.slice(11, 16)} UTC`}: a plan is used once; prepare another`;

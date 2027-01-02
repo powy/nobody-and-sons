@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
 import { runLimited } from "./limited-run.ts";
-import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, withoutCredentials } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -262,11 +262,11 @@ const originRefusal = (checkout, { owner, repo }) => {
   if (!owner || !repo) return null;
   const elsewhere = `not github.com/${owner}/${repo} (the host file's): nothing was pushed`;
   const origin = run("git", ["remote", "get-url", "origin"], { cwd: checkout }).stdout.trim();
-  if (!isProjectRemote(origin, owner, repo)) return `${checkout}'s origin is ${origin || "missing"}, ${elsewhere}`;
+  if (!isProjectRemote(origin, owner, repo)) return `${checkout}'s origin is ${withoutCredentials(origin) || "missing"}, ${elsewhere}`;
   // SND-R7: git pushes to each of its push addresses, which may be others than the one it fetches from.
   const addresses = run("git", ["remote", "get-url", "--push", "--all", "origin"], { cwd: checkout }).stdout.split("\n").filter(Boolean);
   const other = addresses.length ? addresses.find((address) => !isProjectRemote(address, owner, repo)) : "no address";
-  return other === undefined ? null : `${checkout}'s origin pushes to ${other}, ${elsewhere}`;
+  return other === undefined ? null : `${checkout}'s origin pushes to ${withoutCredentials(other)}, ${elsewhere}`;
 };
 
 /** The number of the PR whose address gh pr create printed, or null. */

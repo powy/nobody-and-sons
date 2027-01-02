@@ -3,12 +3,13 @@
 // present state.
 import { documentPullRequest } from "./pr-check-plan.ts";
 import type { BatchFacts, DocumentBranch, HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
-import { CHECKS_WORDS } from "./pr-checks-plan.ts";
+import { CHECKS_WORDS, UTC_TIME } from "./pr-checks-plan.ts";
 import type { ChecksState } from "./pr-checks-plan.ts";
 import { branchRefusal, isOid, PR_BODY_MAX, titleRefusal } from "./pr-plan.mjs";
 import { shownValue } from "./pr-problems-plan.ts";
 import { planDigest } from "./pr-send-plan.ts";
 import type { Json, PlanEntry, PlannedBranch, SendPlan } from "./pr-send-plan.ts";
+import { isObject } from "./review-plan.ts";
 
 /** What a plan is compared with: the facts of a batch of its branches, read now. main: null when the mailbox has none. */
 export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" | "checks" | "vmWork"> & { main: string | null; entries: PlanEntry[] };
@@ -16,13 +17,10 @@ export type PresentState = Pick<BatchFacts, "tips" | "nothing" | "pullRequests" 
 /** SND-Q1: how long a plan may be approved. */
 const LIFE_MINUTES = 30;
 const MINUTE_MS = 60_000;
-const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** The command that prepares a send of these branches again. */
 export const prepareAgain = (project: string, names: string[]): string => `nbs pr ${[project, ...names].join(" ")} --prepare`;
 
-type Fields = Record<string, unknown>;
-const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
 const isTextOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
 const isBranch = (value: unknown): value is string => typeof value === "string" && branchRefusal(value) === null;
 const isChecksState = (value: unknown): value is ChecksState => typeof value === "string" && Object.hasOwn(CHECKS_WORDS, value);
@@ -30,7 +28,7 @@ const isChecksState = (value: unknown): value is ChecksState => typeof value ===
 /** A pull request of a plan's file; undefined when it is no such value. */
 const parsePullRequest = (value: unknown): DocumentBranch["pullRequest"] | undefined => {
   if (value === null) return null;
-  if (!isFields(value)) return undefined;
+  if (!isObject(value)) return undefined;
   const { number, url, head } = value;
   if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || !isTextOrNull(url) || !isTextOrNull(head) || (head !== null && !isOid(head))) return undefined;
   return { number, url, head };
@@ -38,7 +36,7 @@ const parsePullRequest = (value: unknown): DocumentBranch["pullRequest"] | undef
 
 /** A branch of a plan's file; undefined when a field isn't what --prepare writes. */
 const parseBranch = (value: unknown): PlannedBranch | undefined => {
-  if (!isFields(value) || !isFields(value.checks) || !Array.isArray(value.vmWork)) return undefined;
+  if (!isObject(value) || !isObject(value.checks) || !Array.isArray(value.vmWork)) return undefined;
   const { branch, tip, base, title, description, checks, vmWork } = value;
   const [pullRequest, basePullRequest] = [parsePullRequest(value.pullRequest), parsePullRequest(value.basePullRequest)];
   if (!isBranch(branch) || typeof tip !== "string" || !isOid(tip) || (base !== "main" && !isBranch(base))) return undefined;
@@ -51,7 +49,7 @@ const parseBranch = (value: unknown): PlannedBranch | undefined => {
 
 /** The send plan a value is, whatever its project and age; undefined when it is none. */
 const parsePlan = (value: unknown): SendPlan | undefined => {
-  if (!isFields(value) || value.version !== 1 || value.kind !== "send" || !Array.isArray(value.branches)) return undefined;
+  if (!isObject(value) || value.version !== 1 || value.kind !== "send" || !Array.isArray(value.branches)) return undefined;
   const { project, at, main } = value;
   if (typeof project !== "string" || typeof at !== "string" || !UTC_TIME.test(at) || Number.isNaN(Date.parse(at)) || typeof main !== "string" || !isOid(main)) return undefined;
   const branches = value.branches.map(parseBranch).filter((branch) => branch !== undefined);
@@ -122,7 +120,7 @@ const branchDifferences = (planned: PlannedBranch, { tips, nothing, entries, pul
     // PRM-D21: a base's pull request must hold the base's tip, or the new one would show commits that aren't the branch's.
     ...(sameBase && !inPlan.has(planned.base) ? pullRequestDifferences(planned.base, planned.basePullRequest, pullRequests.get(planned.base), ["same", "ahead"]) : []),
     ...(checksNow === planned.checks.state || checksNow === "full-pass" ? [] : [`${branch}'s checks changed since the plan: ${CHECKS_WORDS[planned.checks.state]} then, ${CHECKS_WORDS[checksNow]} now`]),
-    ...(vmWork.get(branch) ?? []).filter(({ text }) => !planned.vmWork.includes(text)).map(({ text }) => `${branch} has new work in its VM: ${shownValue(text)}`),
+    ...(vmWork.get(branch) ?? []).filter(({ text }) => !planned.vmWork.includes(text)).map(({ text }) => `${branch}'s work in its VM changed since the plan: ${shownValue(text)}`),
   ];
 };
 

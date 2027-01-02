@@ -111,6 +111,11 @@ test("SND-R7: a new line of work in the VM is a difference; one that ended is no
   assert.deepEqual(between(withWork(waiting, running), withWork(running)), []);
 });
 
+test("SND-R7: a count of work that dropped is a difference, said as a change and not as new work", () => {
+  const waitingCount = (count: number): PresentState => stateOf([ENTRY_A], { vmWork: new Map([["feat/a", [{ text: `its tip will move: ${count} corrections are waiting`, moves: true }]]]) });
+  assert.deepEqual(between(waitingCount(3), waitingCount(2)), ["feat/a's work in its VM changed since the plan: its tip will move: 2 corrections are waiting"]);
+});
+
 /** A plan's file as --prepare writes it, and its digest, from any value. */
 const fileOf = (plan: object): { text: string; digest: string } => ({ text: JSON.stringify(plan, null, 2), digest: planDigest(plan as SendPlan) });
 const reading = (plan: object, now = minutesLater(1)): ReturnType<typeof readSendPlan> => {
