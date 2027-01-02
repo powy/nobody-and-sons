@@ -1,13 +1,13 @@
-// RMT-R5: the store of pairing codes and devices, read and written under one lock: nbs ui pair makes a code, the
-// interface's server tries one. The decisions are in ops/lib/ui-pairing.ts.
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+// RMT-R5: the store of pairing codes and devices, changed under one lock: nbs ui pair makes a code, the interface's
+// server tries one and writes when a device was last seen. The decisions are in ops/lib/ui-pairing.ts.
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { LockResult } from "./log-promote-io.ts";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { writePrivateFile } from "./private-file.ts";
-import { afterWrongCode, CODE_LENGTH, codeFrom, countTry, formatStore, newDeviceName, normalizeCode, parseStore, withCode, withDevice } from "./ui-pairing.ts";
+import { afterWrongCode, CODE_LENGTH, codeFrom, countTry, formatStore, hashOfSecret, newDeviceName, normalizeCode, parseStore, withCode, withDevice, withLastSeen } from "./ui-pairing.ts";
 import type { PairingStore, Rights } from "./ui-pairing.ts";
 import { readOrNull } from "./user-timer-io.mjs";
 
@@ -20,17 +20,32 @@ type Refused = { ok: false; why: string };
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
- * One change of the store, read, made and written under its lock, so that the command and the server never lose each
- * other's. Waits a few seconds for a live holder. A store that can't be locked, read or written is a refusal, never
- * thrown. Makes the folder: the caller checks first that the user's state has its place (userStateRefusal). `change` is synchronous: nothing else of this process runs while the lock is held.
+ * The store as its file holds it now, or why it can't be used; never throws. Needs no lock to look at: the file is
+ * always written whole, then renamed.
  */
-const changeStore = async <Done extends { ok: true }>(folder: string, what: string, change: (store: PairingStore, write: (store: PairingStore) => void) => Done | Refused): Promise<Done | Refused> => {
+export const readStore = (folder: string): { ok: true; store: PairingStore } | Refused => {
+  const path = join(folder, DEVICES_FILE);
+  try {
+    const parsed = parseStore(readOrNull(path));
+    return parsed.ok ? parsed : { ok: false, why: `${path} can't be used: ${parsed.why}` };
+  } catch (error) {
+    return { ok: false, why: `${path} can't be read: ${reasonOf(error)}` };
+  }
+};
+
+/**
+ * One change of the store, read, made and written under its lock, so that the command and the server never lose each
+ * other's. Waits a few seconds for a live holder, or not at all with one lock try. A store that can't be locked, read or
+ * written is a refusal, never thrown. Makes the folder: the caller checks first that the user's state has its place
+ * (userStateRefusal). `change` is synchronous: nothing else of this process runs while the lock is held.
+ */
+const changeStore = async <Done extends { ok: true }>(folder: string, what: string, change: (store: PairingStore, write: (store: PairingStore) => void) => Done | Refused, lockTries = LOCK_TRIES): Promise<Done | Refused> => {
   const path = join(folder, DEVICES_FILE);
   const lockPath = `${path}.lock`;
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     let lock = takeLock(lockPath, what, new Date()) as LockResult;
-    for (let index = 1; index < LOCK_TRIES && !lock.ok && !("stuck" in lock); index += 1) {
+    for (let index = 1; index < lockTries && !lock.ok && !("stuck" in lock); index += 1) {
       await wait(LOCK_WAIT_MS);
       lock = takeLock(lockPath, what, new Date()) as LockResult;
     }
@@ -41,8 +56,8 @@ const changeStore = async <Done extends { ok: true }>(folder: string, what: stri
       return { ok: false, why };
     }
     try {
-      const parsed = parseStore(readOrNull(path));
-      if (!parsed.ok) return { ok: false, why: `${path} can't be used: ${parsed.why}` };
+      const parsed = readStore(folder);
+      if (!parsed.ok) return parsed;
       return change(parsed.store, (store) => writePrivateFile(folder, DEVICES_FILE, formatStore(store)));
     } finally {
       releaseLock(lockPath);
@@ -80,6 +95,19 @@ export const pairDevice = (folder: string, { code: typed, login }: { code: strin
       return { ok: false, why: left.code ? `a wrong code (try ${counted.code.tries})` : "a wrong code, the last try: the code is ended" };
     }
     const secret = randomBytes(32).toString("base64url");
-    write(withDevice(counted.store, counted.code, { id: randomBytes(8).toString("hex"), login, secretHash: createHash("sha256").update(secret).digest("hex") }, now));
+    write(withDevice(counted.store, counted.code, { id: randomBytes(8).toString("hex"), login, secretHash: hashOfSecret(secret) }, now));
     return { ok: true, secret };
   });
+
+/** RMT-R6: writes that a device was seen now. Never waits for the lock: a store held by another run skips it (RMT-R5). */
+export const recordSeen = (folder: string, id: string, now: Date): Promise<{ ok: true } | Refused> =>
+  changeStore(
+    folder,
+    "a device's last-seen time",
+    (store, write) => {
+      if (!store.devices.some((device) => device.id === id)) return { ok: false, why: "the device was removed meanwhile" };
+      write(withLastSeen(store, id, now));
+      return { ok: true };
+    },
+    1,
+  );

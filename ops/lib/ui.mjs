@@ -51,6 +51,9 @@ export const requestPath = (url) => {
   }
 };
 
+/** Whether a path is one of the pages that only show something: the home page, a run, a report (UI-R10, PRV-R7). */
+export const isPagePath = (path) => path === "/" || path.startsWith("/runs/") || path.startsWith("/reports/");
+
 /** UI-R3: whether a base image exists, from observeBaseImage: true, false, or null when the pool can't be read. */
 export const baseImageExists = (pool) => (pool.noBaseImage === null ? null : !pool.noBaseImage);
 
@@ -69,7 +72,8 @@ const sameSecret = (given, secret) => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-const cookieValue = (header, name) =>
+/** The value of a cookie in a Cookie header, or undefined when it isn't there. */
+export const cookieValue = (header, name) =>
   (header ?? "")
     .split(";")
     .map((part) => part.trim())
@@ -261,9 +265,12 @@ const prunePart = (last, now) => {
  * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure but for pageHead's read).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
  *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
- *   branches: string[]|null, branchesError?: string}>, formToken: string, runs?: string[]}} facts
+ *   branches: string[]|null, branchesError?: string}>, formToken: string|null, runs?: string[]}} facts formToken: null
+ *   for a browser that can only read (RMT-D22): no form, and nothing said of one
  */
 export const renderHome = (facts) => {
+  const readOnly = facts.formToken === null;
+  const unlessReadOnly = (html) => (readOnly ? "" : html);
   const actions = (name) =>
     [["start", "start"], ["stop", "stop"], ["project-update", "project update"], ["review-prepare", "prepare review"]].map(([action, label]) => actionForm(facts.formToken, action, label, name)).join(" ");
   const memory = facts.memAvailableKiB === null ? problem("unknown (/proc/meminfo cannot be read)") : `${gib(facts.memAvailableKiB)} available`;
@@ -273,27 +280,27 @@ export const renderHome = (facts) => {
     vmCell(project),
     `${escapeHtml(project.memoryGiB)} GiB`,
     branchesCell(project),
-    actions(project.name),
+    ...(readOnly ? [] : [actions(project.name)]),
   ]);
   const projects = rows.length
-    ? tableOfCards(["Project", "GitHub", "VM", "VM memory", "Branches waiting on the host", "Commands"], rows)
+    ? tableOfCards(["Project", "GitHub", "VM", "VM memory", "Branches waiting on the host", ...(readOnly ? [] : ["Commands"])], rows)
     : `<p>No project declared. Add one to <code>config/hosts/${escapeHtml(facts.hostName)}.json</code> (<code>nbs project init &lt;owner/repo&gt;</code> prints the lines).</p>`;
   return page(
     `nbs: ${facts.hostName}`,
     [
       `<h1>nbs on ${escapeHtml(facts.hostName)}</h1>`,
       diskWarningPart(facts.disks, facts.now ?? new Date()),
-      `<p>Factory: ${baseImageLine(facts.factory)}. Host memory: ${memory}. ${actionForm(facts.formToken, "factory-update", "factory update")}</p>`,
+      `<p>Factory: ${baseImageLine(facts.factory)}. Host memory: ${memory}.${unlessReadOnly(` ${actionForm(facts.formToken, "factory-update", "factory update")}`)}</p>`,
       "<h2>Projects</h2>",
       projects,
       // PRV-R7: one report per project, after one hourly pass.
-      facts.projects.length ? `<p>${actionForm(facts.formToken, "review-prepare-all", "prepare review of every project")}</p>` : "",
-      `<p>New project: ${initForm(facts.formToken)}</p>`,
-      "<p>Read when this page was loaded. Reload to read again. Prepare review runs at once: it copies the logs and writes the reports. Every other button shows its command's dry run first: nothing is changed.</p>",
+      facts.projects.length ? unlessReadOnly(`<p>${actionForm(facts.formToken, "review-prepare-all", "prepare review of every project")}</p>`) : "",
+      unlessReadOnly(`<p>New project: ${initForm(facts.formToken)}</p>`),
+      `<p>Read when this page was loaded. Reload to read again.${unlessReadOnly(" Prepare review runs at once: it copies the logs and writes the reports. Every other button shows its command's dry run first: nothing is changed.")}</p>`,
       "<h2>Disks</h2>",
       disksPart(facts.disks, facts.now ?? new Date()),
       prunePart(facts.lastPrune, facts.now ?? new Date()),
-      `<p>${actionForm(facts.formToken, "prune", "prune (dry run)")} removes what the keep rules allow, after its dry run.</p>`,
+      unlessReadOnly(`<p>${actionForm(facts.formToken, "prune", "prune (dry run)")} removes what the keep rules allow, after its dry run.</p>`),
       "<h2>Last runs</h2>",
       runsList(facts.runs ?? []),
     ].join("\n"),

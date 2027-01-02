@@ -1,10 +1,9 @@
-// RMT-R5, RMT-R12: the pairing code, the store and the requests of the remote name, without a file or a server.
+// RMT-R5, RMT-R6, RMT-R12: the pairing code, the store and the pair page, without a file or a server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { IncomingHttpHeaders } from "node:http";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import {
-  afterWrongCode, CODE_LENGTH, codeFrom, countTry, deviceCookie, formatStore, isDeviceName, newDeviceName, normalizeCode, pairPage, parseStore, remoteAnswer, withCode, withDevice,
+  afterWrongCode, CODE_LENGTH, codeFrom, countTry, deviceCookie, formatStore, isDeviceName, isSeenDue, newDeviceName, normalizeCode, pairPage, parseStore, withCode, withDevice, withLastSeen,
 } from "./ui-pairing.ts";
 import type { Device, PairingStore } from "./ui-pairing.ts";
 
@@ -115,39 +114,15 @@ test("RMT-R5: the device's cookie is for this name only, over HTTPS, out of a sc
   assert.deepEqual(attributes.sort(), ["HttpOnly", `Max-Age=${90 * 24 * 60 * 60}`, "Path=/", "SameSite=Strict", "Secure"]);
 });
 
-const remote = { name: "box.tail1234.ts.net", logins: ["me@example.com", "Other@github"] };
-const LOGIN = { host: remote.name, "tailscale-user-login": "me@example.com" };
-const SAME_ORIGIN = { ...LOGIN, origin: `https://${remote.name}`, "sec-fetch-site": "same-origin" };
-
-test("RMT-R4, RMT-R5: on the remote name an allowed login gets the pair page and the static files, and nothing else", () => {
-  const answer = (headers: object, method = "GET", path: string | null = "/pair") => remoteAnswer({ remote, headers: headers as IncomingHttpHeaders, method, path });
-  assert.equal(answer(LOGIN), "page");
-  assert.equal(answer({ ...LOGIN, "tailscale-user-login": "Other@github" }), "page");
-  assert.equal(answer({ ...LOGIN, cookie: "__Host-nbs-device=unknown; nbs_ui_8738=x" }), "page", "no cookie is asked, none gets in the way");
-  assert.equal(answer(SAME_ORIGIN, "POST"), "pair");
-  assert.equal(answer(LOGIN, "GET", "/static/0011/ui.css"), "static");
-  for (const login of [undefined, "", "you@example.com", "ME@example.com", "me@example.com ", "me@example.com, Other@github", ["me@example.com"]]) {
-    const headers = { ...SAME_ORIGIN, "tailscale-user-login": login };
-    for (const [method, path] of [["GET", "/pair"], ["POST", "/pair"], ["GET", "/static/0011/ui.css"], ["GET", "/"]]) assert.equal(answer(headers, method, path), "refuse", `${login} ${method} ${path}`);
-  }
-  for (const [method, path] of [["GET", "/"], ["GET", "/pair/"], ["GET", "/pairs"], ["GET", "/runs/x"], ["POST", "/run"], ["HEAD", "/pair"], ["PUT", "/pair"], ["DELETE", "/pair"], ["POST", "/static/0011/ui.css"], ["GET", null]] as const) {
-    assert.equal(answer(SAME_ORIGIN, method, path), "refuse", `${method} ${path}`);
-  }
-});
-
-test("RMT-R5: a code is taken only from the pair page itself: same origin, both headers there and exact", () => {
-  const wrong = [
-    { "sec-fetch-site": undefined }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "none" }, { "sec-fetch-site": "cross-site" },
-    { origin: undefined }, { origin: "null" }, { origin: `http://${remote.name}` }, { origin: `https://${remote.name}:443` }, { origin: "https://other.tail1234.ts.net" }, { origin: `https://${remote.name}.evil.example` },
-  ];
-  for (const headers of wrong) assert.equal(remoteAnswer({ remote, headers: { ...SAME_ORIGIN, ...headers }, method: "POST", path: "/pair" }), "refuse", JSON.stringify(headers));
-});
-
-test("RMT-R4: any other Host, or no ui.remote, is left to the local rules", () => {
-  for (const host of ["127.8.7.38:8738", "evil.example", `${remote.name}:443`, `${remote.name}.`, `x.${remote.name}`, "BOX.tail1234.ts.net", "", undefined]) {
-    assert.equal(remoteAnswer({ remote, headers: { ...SAME_ORIGIN, host }, method: "GET", path: "/pair" }), null, String(host));
-  }
-  assert.equal(remoteAnswer({ remote: undefined, headers: SAME_ORIGIN, method: "GET", path: "/pair" }), null);
+test("RMT-R6: a device's last-seen time is due once a minute, and only its own changes", () => {
+  const { code } = withCode(EMPTY, asked, NOW);
+  const store: PairingStore = { code, devices: [device("phone"), { ...device("tablet"), id: "8899aabbccddeeff" }] };
+  const [phone, tablet] = store.devices;
+  for (const ms of [0, 1, MINUTE - 1]) assert.equal(isSeenDue(phone, after(ms)), false, String(ms));
+  for (const ms of [MINUTE, 90 * 24 * 60 * MINUTE]) assert.equal(isSeenDue(phone, after(ms)), true, String(ms));
+  assert.equal(isSeenDue(phone, after(-1)), true, "a time ahead of the clock is put right");
+  assert.deepEqual(withLastSeen(store, phone.id, after(MINUTE)), { code, devices: [{ ...phone, lastSeen: after(MINUTE).toISOString() }, tablet] });
+  assert.deepEqual(withLastSeen(store, "gone", after(MINUTE)), store, "a removed device never comes back");
 });
 
 test("RMT-R5, RMT-R9: the pair page is one form with one field, readable on a phone, and names nothing of the host", () => {

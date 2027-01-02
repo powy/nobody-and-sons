@@ -89,6 +89,14 @@ test("UI-R3, UI-R7: the home page's forms carry only the token, the action and t
   assert.deepEqual([...new Set(names)].sort(), ["action", "target", "token"]);
 });
 
+test("RMT-R4: for a device that can only read, the home page shows the same facts, and no form, button or word about one", () => {
+  const run = "2027-01-02T10-00-00-000Z_stop_shop_real.log";
+  const page = renderHome({ ...facts, formToken: null, runs: [run] });
+  for (const text of ["shop", "me/shop", "running", "feat/a", "fix/b", "permission denied", "box", `href="/runs/${run}"`, "No prune yet", "Reload to read again"]) assert.ok(page.includes(text), text);
+  assert.doesNotMatch(page, /<form|<button|<input|Commands|dry run|New project|prepare review/i);
+  assert.match(renderHome({ ...facts, formToken: "t" }), /Commands/);
+});
+
 const SECRET = "s3cr3t-value-0123456789abcdef";
 
 test("UI-R11: opening the printed address sets the secret as a strict, HttpOnly cookie and redirects home", () => {

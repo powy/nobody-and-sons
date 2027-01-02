@@ -41,7 +41,8 @@ import {
   UI_ADDRESS,
   authorizeRequest,
   baseImageExists,
-  hostAllowed,
+  cookieValue,
+  isPagePath,
   parseBareBranches,
   refusalPage,
   parseDisksRecord,
@@ -55,8 +56,9 @@ import { portInUse } from "./ui-service-plan.ts";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
-import { deviceCookie, pairPage, remoteAnswer } from "./ui-pairing.ts";
-import { pairDevice } from "./ui-pairing-io.ts";
+import { classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
+import { DEVICE_COOKIE, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
+import { pairDevice, readStore, recordSeen } from "./ui-pairing-io.ts";
 
 // UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
 // git is told this one folder is trusted; nothing is written.
@@ -461,32 +463,84 @@ const pairRequest = async (server, request, response) => {
   return refuseRemote(response);
 };
 
-/** RMT-R4: a request on the remote name, by what remoteAnswer said of it. */
-const serveRemote = (server, answer, path, request, response) => {
-  if (answer === "page") return send(response, 200, pairPage());
-  if (answer === "pair") return pairRequest(server, request, response);
-  const file = answer === "static" ? staticFileAt(path) : null;
-  return file ? sendStatic(file, response) : refuseRemote(response);
+const LOG_AGAIN_MS = 60 * 1000;
+/** A line about what any caller can make happen again and again: one a minute at most for each `what`. */
+const complainOnceAMinute = (server, what, line) => {
+  const now = Date.now();
+  const age = now - (server.complained.get(what) ?? -Infinity);
+  // Below zero: the clock was set back.
+  if (age >= 0 && age < LOG_AGAIN_MS) return;
+  server.complained.set(what, now);
+  server.complain(line);
+};
+
+/** RMT-R4: what this request may get, with the devices read from their store at each request of the remote name. */
+const accessOf = (server, path, request) => {
+  const remote = server.config.ui?.remote;
+  const stored = isRemoteHost(request.headers.host, remote) ? readStore(server.devices) : null;
+  if (stored && !stored.ok) complainOnceAMinute(server, "store", `nbs ui: no device can be recognized: ${stored.why}`);
+  const devices = stored === null ? [] : stored.ok ? stored.store.devices : null;
+  return classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: performance.now() });
+};
+
+/** RMT-R12: one more unknown device cookie under this login. Timed by performance.now(): a lock must not follow the host's clock. */
+const noteUnknownDevice = (server, login) => {
+  const now = performance.now();
+  server.locks = countUnknownDevice(server.locks, login, now);
+  if (isLocked(server.locks, login, now)) server.complain(`nbs ui: ${login} is locked for ten minutes after ten unknown device cookies within a minute; its paired devices still work`);
+};
+
+/** RMT-R6, RMT-Q3: at most once a minute, writes that the device was seen and sends its cookie again, for 90 more days. */
+const renewDevice = async (server, device, request, response) => {
+  const now = new Date();
+  if (!isSeenDue(device, now)) return;
+  const refusal = userStateRefusal(server.config);
+  const seen = refusal ? { ok: false, why: refusal } : await recordSeen(server.devices, device.id, now);
+  if (seen.ok) response.setHeader("Set-Cookie", deviceCookie(cookieValue(request.headers.cookie, DEVICE_COOKIE)));
+  else complainOnceAMinute(server, "seen", `nbs ui: a device's last-seen time was not written: ${seen.why}`);
+};
+
+/** RMT-R4: a request on the remote name, by what classifyRequest said of it. */
+const serveRemote = async (server, access, path, request, response) => {
+  if (access.kind === "pair-page") return send(response, 200, pairPage());
+  if (access.kind === "pair") return pairRequest(server, request, response);
+  if (access.kind === "static") return sendStatic(access.file, response);
+  if (access.kind === "refuse") {
+    if (access.unknownDeviceOf !== undefined) noteUnknownDevice(server, access.unknownDeviceOf);
+    return refuseRemote(response);
+  }
+  await renewDevice(server, access.device, request, response);
+  if (access.kind === "already-paired") return send(response, 303, "", { Location: "/" });
+  // RMT-D22: no form, whatever the device's rights: the server takes no action from a device yet.
+  return showPage(server, path, null, response);
+};
+
+/** The page at a path of isPagePath; formToken is null for a browser that can only read. */
+const showPage = (server, path, formToken, response) => {
+  if (path.startsWith("/reports/")) return showReport(server, path.slice("/reports/".length), response);
+  if (path.startsWith("/runs/")) return showRun(server, path.slice("/runs/".length), response);
+  return send(response, 200, renderHome({ ...readFacts(server.config), formToken, runs: keptRuns(server.runs) }));
 };
 
 /** UI-R2, UI-R11, UI-R12: one request, checked in that order: host, secret, then the page or the action. */
 const route = (server, request, response) => {
   // RMT-R4: the remote name has its own rules: the launch secret is not even looked at there.
   const path = requestPath(request.url);
-  const answer = remoteAnswer({ remote: server.config.ui?.remote, headers: request.headers, method: request.method, path });
-  if (answer) return serveRemote(server, answer, path, request, response);
-  if (!hostAllowed(request.headers.host, server.port)) return send(response, 421, refusalPage(421));
-  const access = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
-  if (access.kind === "refuse") return send(response, access.status, refusalPage(access.status));
-  if (access.kind === "login") return send(response, 303, "", { Location: access.location, "Set-Cookie": access.setCookie });
+  const access = accessOf(server, path, request);
+  if (access.kind === "misdirected") {
+    complainOnceAMinute(server, "host", `nbs ui: a request for another address was refused (421). Its Host: ${hostForLog(request.headers.host)}`);
+    return send(response, 421, refusalPage(421));
+  }
+  if (access.kind !== "local") return serveRemote(server, access, path, request, response);
+  const session = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
+  if (session.kind === "refuse") return send(response, session.status, refusalPage(session.status));
+  if (session.kind === "login") return send(response, 303, "", { Location: session.location, "Set-Cookie": session.setCookie });
   if (path === null) return send(response, 400, refusalPage(400));
   if (path === "/run") return request.method === "POST" ? runRequest(server, request, response) : send(response, 405, refusalPage(405), { Allow: "POST" });
-  if (path.startsWith("/reports/")) return request.method === "GET" ? showReport(server, path.slice("/reports/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
-  if (path.startsWith("/runs/")) return request.method === "GET" ? showRun(server, path.slice("/runs/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
-  if (path.startsWith("/static/")) return request.method === "GET" ? showStatic(path, response) : send(response, 405, refusalPage(405), { Allow: "GET" });
-  if (path !== "/") return send(response, 404, refusalPage(404));
+  const isStatic = path.startsWith("/static/");
+  if (!isStatic && !isPagePath(path)) return send(response, 404, refusalPage(404));
   if (request.method !== "GET") return send(response, 405, refusalPage(405), { Allow: "GET" });
-  return send(response, 200, renderHome({ ...readFacts(server.config), formToken: server.formToken, runs: keptRuns(server.runs) }));
+  return isStatic ? showStatic(path, response) : showPage(server, path, server.formToken, response);
 };
 
 // UI-F2: one failing request answers 500 and is reported in the terminal; it never stops the server.
@@ -543,6 +597,10 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       afterRun: null,
       // UI-R7: the real runs offered, by one-time token.
       pending: new Map(),
+      // RMT-R12: the unknown device cookies counted by login, and the logins locked.
+      locks: new Map(),
+      // When each line of complainOnceAMinute was last printed.
+      complained: new Map(),
     };
     const server = createServer(handle(state));
     // UI-D8: Ctrl-C (or SIGTERM) never cuts a command short by surprise: the first waits for the one running to end,
