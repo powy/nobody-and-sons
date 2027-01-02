@@ -188,7 +188,7 @@ export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand,
     (entry) => `- task ${entry.task}: the remark is in ${correctionsFolder}/done/${entry.file}; the change it made: git diff ${entry.from} ${entry.to}`,
   );
   return [
-    `You are an impact session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is built on a branch the user corrected. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
+    `You are an impact session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is built on a branch that was corrected. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
     `${folderText(folder, task.branch)} ${INSTALL_TEXT}`,
     `The corrections, already merged into ${task.branch} (HEAD, detached at its tip):\n${each.join("\n")}`,
     `Read each remark and its change, then check whether ${task.branch}'s own work needs the same change: the same mistake repeated, a name or a behaviour the remark changed and this branch's work also uses. Make that change and nothing else, in commits on top; none when nothing here needs it. Run \`${checkCommand ?? "the project's checks"}\` before you end.`,
