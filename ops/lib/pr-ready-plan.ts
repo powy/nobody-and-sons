@@ -71,7 +71,7 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
   // SND-R13: no open pull request makes up for it: nothing above that branch can be merged before it.
   const cantBeMerged = (base: string | null): boolean => {
     const judged = base === null ? undefined : byName.get(base);
-    return judged !== undefined && (judged.unmerged !== null || cantBeMerged(judged.base));
+    return judged !== undefined && (judged.unmergeable !== null || cantBeMerged(judged.base));
   };
   const refusalOfBase = (base: string | null): string | null => {
     if (base === null) return "its base is not known";
@@ -80,7 +80,7 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
     return base === "main" || (judged && !reasonsOf(judged).length) ? null : baseRefusal(base, pullRequests.get(base));
   };
   // A base is an ancestor of its branch: going from base to base always ends at main or at a branch not in the list.
-  const reasonsOf = ({ branch, base, problems, checks, vmWork, unmerged, inMain }: BranchToJudge): string[] => {
+  const reasonsOf = ({ branch, base, problems, checks, vmWork, unmergeable, inMain }: BranchToJudge): string[] => {
     if (inMain) return ["its tip is already in main"];
     const found = realProblems(problems).length;
     if (found) return [counted(found, "problem", "problems")];
@@ -88,7 +88,7 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
     return [
       checks?.state === "full-pass" ? null : "no full check at its tip",
       vmWork.some(({ moves }) => moves) ? "work waiting in its VM" : null,
-      unmerged ? conflictReason(unmerged) : null,
+      unmergeable ? conflictReason(unmergeable) : null,
       open ? openRefusal(open) : last ? endedRefusal(last) : null,
       refusalOfBase(base),
     ].filter((reason) => reason !== null);
@@ -97,12 +97,12 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
 };
 
 /** One branch left out: its reasons, with what its checks, its VM's work and its conflict say, then the first line of its first problem. */
-const leftOutBranch = ({ branch, notReady, checks, vmWork, unmerged, problems }: CheckedBranch): string[] => {
+const leftOutBranch = ({ branch, notReady, checks, vmWork, unmergeable, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
   const atWork = vmWork.length && !problems.length ? ` (vm: ${vmWork.map(({ text }) => text).join("; ")})` : "";
-  const unmergeable = unmerged && !problems.length ? ` (${conflictText(unmerged)})` : "";
+  const conflict = unmergeable && !problems.length ? ` (${conflictText(unmergeable)})` : "";
   const [first] = problemTexts([...realProblems(problems), ...problems]);
-  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${atWork}${unmergeable}`, ...(first === undefined ? [] : [`    ${first}`])];
+  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${atWork}${conflict}`, ...(first === undefined ? [] : [`    ${first}`])];
 };
 
 /**

@@ -385,7 +385,7 @@ test("SND-R13: a conflict is the last line before the branch's readiness, in the
     bases: [{ name: "feat/a", base: "main" }],
     tips: new Map([["feat/a", TIP]]),
     checks: new Map([["feat/a", PASSED]]),
-    unmerged: new Map([["feat/a", conflictIn("main", ["x\ny", "b"])]]),
+    unmergeable: new Map([["feat/a", conflictIn("main", ["x\ny", "b"])]]),
   };
   const lines = linesOf(facts);
   assert.equal(lines.at(-3), `  ${conflictText(conflictIn("main", ["x\ny", "b"]))}`);
@@ -402,6 +402,6 @@ test("SND-R13: conflicts that weren't checked are said once, before the branches
 });
 
 test("SND-R13: a merge git couldn't make is no conflict of the document, whose branch isn't ready", () => {
-  const [branch] = documentOf({ names: ["feat/a"], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]), checks: new Map([["feat/a", PASSED]]), unmerged: new Map([["feat/a", { error: "fatal: x" }]]) }).branches;
+  const [branch] = documentOf({ names: ["feat/a"], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]), checks: new Map([["feat/a", PASSED]]), unmergeable: new Map([["feat/a", { error: "fatal: x" }]]) }).branches;
   assert.deepEqual([branch?.conflicts, branch?.ready, branch?.notReady.length], [[], false, 1]);
 });

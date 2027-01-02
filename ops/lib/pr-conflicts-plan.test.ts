@@ -67,11 +67,11 @@ test("SND-R13: no file name nor reason of git makes a line of its own, and a lon
 });
 
 test("SND-R13: the notes of a send name each of its branches that conflicts, and say when conflicts weren't checked", () => {
-  const unmerged = new Map([["feat/b", conflictIn("feat/a", ["a"])], ["feat/left-out", conflictIn("main", ["b"])]]);
-  const notes = conflictNotes(["feat/a", "feat/b"], { unmerged });
+  const unmergeable = new Map([["feat/b", conflictIn("feat/a", ["a"])], ["feat/left-out", conflictIn("main", ["b"])]]);
+  const notes = conflictNotes(["feat/a", "feat/b"], { unmergeable });
   assert.equal(notes.length, 2, notes.join("\n"));
   assert.equal(notes[1], "    feat/b: conflicts with feat/a in a");
-  assert.deepEqual(conflictNotes(["feat/a"], { unmerged }), []);
+  assert.deepEqual(conflictNotes(["feat/a"], { unmergeable }), []);
   assert.deepEqual(conflictNotes(["feat/a"], {}), []);
   const skipped = conflictNotes(["feat/a"], { mergesSkipped: "this git is too old" });
   assert.equal(skipped.length, 1);

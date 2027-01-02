@@ -35,7 +35,7 @@ export type PreparedPlan = SendPlan | RetitlePlan;
 export type PlanEntry = { name: string; base: string; title: string; body: string; commit: string };
 
 /** The facts of a batch that its plan holds. */
-type PlanFacts = Pick<BatchFacts, "pullRequests" | "checks" | "vmWork" | "unmerged">;
+type PlanFacts = Pick<BatchFacts, "pullRequests" | "checks" | "vmWork" | "unmergeable">;
 
 /** A send whose checks passed: what the approval would show (without its question), and what it was made from; main: null when the mailbox has none. */
 export type CheckedSend = { entries: PlanEntry[]; lines: string[]; read: PlanFacts & { main: string | null } };
@@ -44,7 +44,7 @@ export type CheckedSend = { entries: PlanEntry[]; lines: string[]; read: PlanFac
 export type CheckedPlan = { lines: string[]; main: string | null; planOf: (made: { project: string; at: string; main: string }) => PreparedPlan };
 
 /** inPlan: the branches that go with it: a base among them needs no pull request yet. */
-const plannedBranch = ({ name, base, title, body, commit }: PlanEntry, { pullRequests, checks, vmWork, unmerged }: PlanFacts, inPlan: Set<string>): PlannedBranch => ({
+const plannedBranch = ({ name, base, title, body, commit }: PlanEntry, { pullRequests, checks, vmWork, unmergeable }: PlanFacts, inPlan: Set<string>): PlannedBranch => ({
   branch: name,
   tip: commit,
   base,
@@ -54,7 +54,7 @@ const plannedBranch = ({ name, base, title, body, commit }: PlanEntry, { pullReq
   basePullRequest: inPlan.has(base) ? null : documentPullRequest(pullRequests.get(base)),
   checks: documentChecks(checks.get(name)),
   vmWork: (vmWork.get(name) ?? []).map(({ text }) => text),
-  conflicts: documentConflicts(unmerged?.get(name)),
+  conflicts: documentConflicts(unmergeable?.get(name)),
 });
 
 /** SND-R6: the plan of these entries. at: when it is made (ISO 8601, UTC). */

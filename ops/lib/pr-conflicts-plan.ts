@@ -9,11 +9,11 @@ import { counted, shownValue } from "./pr-problems-plan.ts";
 export type Conflict = { with: string | null; files: string[]; more: number };
 
 /** Why a branch couldn't be merged after those before it: a conflict, or a merge that git couldn't make. */
-export type Unmerged = Conflict | { error: string };
+export type Unmergeable = Conflict | { error: string };
 
 /** What the merges of a batch found. Neither field: they weren't asked for. */
 export type MergeFacts = {
-  unmerged?: Map<string, Unmerged>;
+  unmergeable?: Map<string, Unmergeable>;
   /** why no branch was merged, when none could be */
   mergesSkipped?: string;
 };
@@ -24,28 +24,28 @@ const FILES_SHOWN = 5;
 export const conflictIn = (other: string | null, files: string[]): Conflict => ({ with: other, files: files.slice(0, FILES_SHOWN), more: Math.max(0, files.length - FILES_SHOWN) });
 
 /** A branch's conflicts as the document and a plan give them: one at most, and none for a merge that git couldn't make. */
-export const documentConflicts = (unmerged: Unmerged | null | undefined): Conflict[] => (unmerged && !("error" in unmerged) ? [unmerged] : []);
+export const documentConflicts = (unmergeable: Unmergeable | null | undefined): Conflict[] => (unmergeable && !("error" in unmergeable) ? [unmergeable] : []);
 
 /** Why the branch isn't ready, without the files. */
-export const conflictReason = (unmerged: Unmerged): string => {
-  if ("error" in unmerged) return "git can't merge it";
-  return `conflicts with ${unmerged.with === null ? "the branches before it" : shownValue(unmerged.with)}`;
+export const conflictReason = (unmergeable: Unmergeable): string => {
+  if ("error" in unmergeable) return "git can't merge it";
+  return `conflicts with ${unmergeable.with === null ? "the branches before it" : shownValue(unmergeable.with)}`;
 };
 
 /** The same, with its details: the files, or git's own words. */
-export const conflictText = (unmerged: Unmerged): string => {
-  if ("error" in unmerged) return `${conflictReason(unmerged)}: ${shownValue(unmerged.error)}`;
-  const { files, more } = unmerged;
-  return `${conflictReason(unmerged)}${files.length ? ` in ${files.map(shownValue).join(", ")}` : ""}${more ? ` and ${more} more` : ""}`;
+export const conflictText = (unmergeable: Unmergeable): string => {
+  if ("error" in unmergeable) return `${conflictReason(unmergeable)}: ${shownValue(unmergeable.error)}`;
+  const { files, more } = unmergeable;
+  return `${conflictReason(unmergeable)}${files.length ? ` in ${files.map(shownValue).join(", ")}` : ""}${more ? ` and ${more} more` : ""}`;
 };
 
 /** The line of a list or an approval when no branch was merged, without its indent; none when they were. */
 export const mergesSkippedLines = (why: string | undefined): string[] => (why === undefined ? [] : [`conflicts between branches not checked: ${why}`]);
 
 /** SND-R13: what the list of a send says of the conflicts of `names`, the branches it sends. */
-export const conflictNotes = (names: string[], { unmerged, mergesSkipped }: MergeFacts): string[] => {
+export const conflictNotes = (names: string[], { unmergeable, mergesSkipped }: MergeFacts): string[] => {
   const lines = names.flatMap((name) => {
-    const found = unmerged?.get(name);
+    const found = unmergeable?.get(name);
     return found ? [`    ${shownValue(name)}: ${conflictText(found)}`] : [];
   });
   return [...(lines.length ? [`  ${counted(lines.length, "branch", "branches")} can't be merged after the others:`, ...lines] : []), ...mergesSkippedLines(mergesSkipped).map((line) => `  ${line}`)];

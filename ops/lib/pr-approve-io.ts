@@ -114,8 +114,8 @@ export const runApprove = (config: object, project: string, digest: string, { dr
 
   const entries = plan.branches.map(entryOf);
   // The plan's conflicts: the same tips on the same main conflict the same way, so they aren't looked for again.
-  const unmerged = new Map(plan.branches.flatMap(({ branch, conflicts: [conflict] }) => (conflict ? [[branch, conflict] as const] : [])));
-  const lines = sendLines(project, entries, [...unprovenLines(names, read), ...vmWorkLines(names, read), ...conflictNotes(names, { unmerged })]);
+  const unmergeable = new Map(plan.branches.flatMap(({ branch, conflicts: [conflict] }) => (conflict ? [[branch, conflict] as const] : [])));
+  const lines = sendLines(project, entries, [...unprovenLines(names, read), ...vmWorkLines(names, read), ...conflictNotes(names, { unmergeable })]);
   if (dryRun) {
     [...lines, `a run without --dry-run moves the plan to ${folders.sent}, then sends these`].forEach(say);
     return { ok: true };

@@ -96,11 +96,11 @@ test("SND-R6: outdated are the plans, and the unfinished files of a killed run, 
 });
 
 test("SND-R13: a branch of the plan has its conflict, as the document gives it", () => {
-  const plan = sendPlan([ENTRY_A, ENTRY_B], { project: "shop", at: AT, main: MAIN, ...NOTHING, unmerged: new Map([["feat/b", conflictIn("feat/a", ["a.ts"])]]) });
+  const plan = sendPlan([ENTRY_A, ENTRY_B], { project: "shop", at: AT, main: MAIN, ...NOTHING, unmergeable: new Map([["feat/b", conflictIn("feat/a", ["a.ts"])]]) });
   assert.deepEqual(plan.branches.map(({ conflicts }) => conflicts), [[], [{ with: "feat/a", files: ["a.ts"], more: 0 }]]);
 });
 
 test("SND-R13: a merge git couldn't make is no conflict of the plan", () => {
-  const [branch] = sendPlan([ENTRY_A], { project: "shop", at: AT, main: MAIN, ...NOTHING, unmerged: new Map([["feat/a", { error: "fatal: x" }]]) }).branches;
+  const [branch] = sendPlan([ENTRY_A], { project: "shop", at: AT, main: MAIN, ...NOTHING, unmergeable: new Map([["feat/a", { error: "fatal: x" }]]) }).branches;
   assert.deepEqual(branch?.conflicts, []);
 });

@@ -4,7 +4,7 @@
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import type { BranchChecks, ChecksFacts, ChecksState } from "./pr-checks-plan.ts";
 import { conflictText, documentConflicts, mergesSkippedLines } from "./pr-conflicts-plan.ts";
-import type { Conflict, MergeFacts, Unmerged } from "./pr-conflicts-plan.ts";
+import type { Conflict, MergeFacts, Unmergeable } from "./pr-conflicts-plan.ts";
 import { titleTypeNote } from "./pr-plan.mjs";
 import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
@@ -55,14 +55,14 @@ export type CheckedBranch = {
   /** SND-R9: the work its VM still has on it; empty without any */
   vmWork: VmWork[];
   /** SND-R13: why it can't be merged after the branches before it; null: it can, or wasn't tried */
-  unmerged: Unmerged | null;
+  unmergeable: Unmergeable | null;
   inMain: boolean;
   /** SND-R5: why it isn't ready, one line each; empty when it is */
   notReady: string[];
 };
 
 /** SND-R2: the facts of a batch, branch by branch, in the order of the names. */
-export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks, vmWork, unmerged }: BatchFacts): CheckedBranch[] => {
+export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks, vmWork, unmergeable }: BatchFacts): CheckedBranch[] => {
   const branches = names.map((branch) => ({
     branch,
     tip: tips.get(branch) ?? null,
@@ -72,7 +72,7 @@ export const checkedBranches = ({ names, problems, entries, bases, nothing, tips
     problems: problems.filter((found) => found.branch === branch),
     checks: checks.get(branch) ?? null,
     vmWork: vmWork.get(branch) ?? [],
-    unmerged: unmerged?.get(branch) ?? null,
+    unmergeable: unmergeable?.get(branch) ?? null,
     inMain: nothing.some(({ name }) => name === branch),
   }));
   const reasons = notReadyReasons(branches, { pullRequests, lastPullRequests });
@@ -97,11 +97,11 @@ const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
 };
 
 const linesOf = (checked: CheckedBranch): string[] => {
-  const { pullRequest, checks, notReady, unmerged } = checked;
+  const { pullRequest, checks, notReady, unmergeable } = checked;
   const typeNote = checked.title === null ? null : titleTypeNote(checked.branch, checked.title);
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(unmerged ? [`  ${conflictText(unmerged)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(unmergeable ? [`  ${conflictText(unmergeable)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
 };
 
 /** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
@@ -158,7 +158,7 @@ export const documentPullRequest = (pullRequest: OpenPullRequest | null | undefi
 /** A branch's checks, given the same way; none without a record. */
 export const documentChecks = (checks: BranchChecks | null | undefined): DocumentBranch["checks"] => ({ state: checks?.state ?? "none", at: checks?.at ?? null });
 
-const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, notReady, unmerged, pullRequest }: CheckedBranch): DocumentBranch => ({
+const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, notReady, unmergeable, pullRequest }: CheckedBranch): DocumentBranch => ({
   // The names and the title as they are, never cut: the reader finds a branch by its name, and JSON escapes them.
   branch,
   tip,
@@ -169,7 +169,7 @@ const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, no
   vmWork: vmWork.map(({ text }) => text),
   ready: !notReady.length,
   notReady,
-  conflicts: documentConflicts(unmerged),
+  conflicts: documentConflicts(unmergeable),
   pullRequest: documentPullRequest(pullRequest),
 });
 

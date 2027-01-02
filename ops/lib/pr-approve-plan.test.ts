@@ -185,7 +185,7 @@ test("SND-R7, SND-D5: another version, kind or project, or a field that isn't a 
 });
 
 test("SND-R13, SND-R7: a plan's conflicts are read back, and aren't compared: the same tips on the same main conflict the same way", () => {
-  const plan = sendPlan(BOTH, { ...stateOf(BOTH), main: MAIN, project: "shop", at: AT, unmerged: new Map([["feat/a", conflictIn("main", ["a"])], ["feat/b", conflictIn(null, ["b"])]]) });
+  const plan = sendPlan(BOTH, { ...stateOf(BOTH), main: MAIN, project: "shop", at: AT, unmergeable: new Map([["feat/a", conflictIn("main", ["a"])], ["feat/b", conflictIn(null, ["b"])]]) });
   assert.deepEqual(reading(plan), { plan });
   assert.deepEqual(planDifferences(plan, stateOf(BOTH)), []);
 });

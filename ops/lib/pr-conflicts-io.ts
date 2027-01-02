@@ -7,7 +7,7 @@ import { committedMerge, mergeNamingFiles } from "./merge-check-io.mjs";
 import { checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts } from "./pr-check-plan.ts";
 import { conflictIn, mergeStacks } from "./pr-conflicts-plan.ts";
-import type { MergeFacts, Unmerged } from "./pr-conflicts-plan.ts";
+import type { MergeFacts, Unmergeable } from "./pr-conflicts-plan.ts";
 import { checkingGit } from "./pr-io.mjs";
 
 // In the staging repo, so that it goes with it. One name: a killed run's is found and removed by the next.
@@ -16,13 +16,13 @@ const OBJECTS = "nbs-merge-objects";
 type Git = ReturnType<typeof checkingGit>;
 
 /** The merges so far. head: main with `merged` in it, in that order. */
-type Merged = { head: string; merged: string[]; unmerged: Map<string, Unmerged> };
+type Merged = { head: string; merged: string[]; unmergeable: Map<string, Unmergeable> };
 
 /** The commits merged: each branch's tip, and the mailbox's main. */
 type Commits = { main: string; tipOf: (branch: string) => string };
 
 /** SND-R13: the first that conflicts with the branch alone, main, then each branch merged before it; else all of them together. */
-const conflictOf = (git: Git, { main, tipOf }: Commits, { merged }: Merged, branch: string, files: string[]): Unmerged => {
+const conflictOf = (git: Git, { main, tipOf }: Commits, { merged }: Merged, branch: string, files: string[]): Unmergeable => {
   for (const [name, commit] of [["main", main], ...merged.map((other) => [other, tipOf(other)])] as Array<[string, string]>) {
     const alone = mergeNamingFiles(git, [commit, tipOf(branch)]);
     if (alone.files) return conflictIn(name, alone.files);
@@ -34,11 +34,11 @@ const conflictOf = (git: Git, { main, tipOf }: Commits, { merged }: Merged, bran
 const mergeBranch = (git: Git, commits: Commits, before: Merged, branch: string, brought: string[] = []): Merged => {
   const tip = commits.tipOf(branch);
   const result = mergeNamingFiles(git, [before.head, tip]);
-  const unmergedFor = (why: Unmerged): Merged => ({ ...before, unmerged: new Map([...before.unmerged, [branch, why]]) });
-  if (result.files) return unmergedFor(conflictOf(git, commits, before, branch, result.files));
-  if (result.tree === undefined) return unmergedFor({ error: result.error });
+  const unmergeableFor = (why: Unmergeable): Merged => ({ ...before, unmergeable: new Map([...before.unmergeable, [branch, why]]) });
+  if (result.files) return unmergeableFor(conflictOf(git, commits, before, branch, result.files));
+  if (result.tree === undefined) return unmergeableFor({ error: result.error });
   const made = committedMerge(git, result.tree, [before.head, tip]);
-  if (made.commit === undefined) return unmergedFor({ error: made.error });
+  if (made.commit === undefined) return unmergeableFor({ error: made.error });
   return { ...before, head: made.commit, merged: [...before.merged, ...brought, branch] };
 };
 
@@ -47,13 +47,13 @@ const mergeBranch = (git: Git, commits: Commits, before: Merged, branch: string,
  * merged: those above it have no line of their own, their base isn't ready.
  */
 const mergeStack = (git: Git, commits: Commits, before: Merged, stack: string[]): Merged => {
-  if (stack.some((branch) => before.unmerged.has(branch))) return before;
+  if (stack.some((branch) => before.unmergeable.has(branch))) return before;
   const pending = stack.filter((branch) => !before.merged.includes(branch));
   const top = pending.at(-1);
   if (top === undefined) return before;
   const whole = mergeBranch(git, commits, before, top, pending.slice(0, -1));
-  if (pending.length === 1 || !whole.unmerged.has(top)) return whole;
-  return pending.reduce((sofar, branch) => (sofar.unmerged.size > before.unmerged.size ? sofar : mergeBranch(git, commits, sofar, branch)), before);
+  if (pending.length === 1 || !whole.unmergeable.has(top)) return whole;
+  return pending.reduce((sofar, branch) => (sofar.unmergeable.size > before.unmergeable.size ? sofar : mergeBranch(git, commits, sofar, branch)), before);
 };
 
 /**
@@ -74,8 +74,8 @@ export const readMerges = (staging: string, facts: BatchFacts & { main: string |
     const git = checkingGit(staging, { GIT_OBJECT_DIRECTORY: objects, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(staging, "objects") });
     if (mergeNamingFiles(git, [main, main]).tooOld) return { mergesSkipped: "this git is too old for it (git merge-tree --write-tree, from git 2.38)" };
     const tipOf = (branch: string): string => tips.get(branch) ?? "";
-    const start: Merged = { head: main, merged: [], unmerged: new Map() };
-    return { unmerged: stacks.reduce((sofar, stack) => mergeStack(git, { main, tipOf }, sofar, stack), start).unmerged };
+    const start: Merged = { head: main, merged: [], unmergeable: new Map() };
+    return { unmergeable: stacks.reduce((sofar, stack) => mergeStack(git, { main, tipOf }, sofar, stack), start).unmergeable };
   } finally {
     rmSync(objects, { recursive: true, force: true });
   }
