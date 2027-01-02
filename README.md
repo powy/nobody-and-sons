@@ -39,6 +39,7 @@ Run from this checkout, on the host (`alias nbs="node <checkout>/ops/nbs.mjs"`).
 | `nbs start <project>` | Starts the work: the VM (if memory allows), `main` brought up to date, the director |
 | `nbs stop <project>` | Stops the work: the director wraps up, its branches and logs come back, the VM shuts down |
 | `nbs director start\|stop <project>` | Starts or cleanly stops the director alone; `stop --at <time>` schedules it |
+| `nbs director pause\|resume <project>` | Starts nothing new until `resume`; what runs ends and is delivered |
 | `nbs director approve-spec <project> <branch>` | Approves the specs of a branch before its merge, at the version it holds now |
 | `nbs director send <project> <folder>` | Installs a prepared roadmap folder in the director's folder, once the VM's check accepts it |
 | `nbs director prove-builders <project> <n>` | Asks the director to run the full check n times at once: the proof that lets several builders run |
