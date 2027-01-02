@@ -40,7 +40,7 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "layout", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune", "follow"],
+  "": ["paths", "layout", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune", "follow", "ui"],
   paths: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
@@ -57,6 +57,8 @@ const KNOWN_KEYS = {
   "prune.uiRuns": ["keepNewest", "keepDays"],
   "prune.removedVms": ["mode"],
   follow: ["sendResolutions"],
+  ui: ["remote"],
+  "ui.remote": ["name", "logins"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -183,6 +185,35 @@ const checkFollow = (merged) =>
     ? []
     : checkSection(merged, "follow", (follow) => (typeof withFollowDefaults(follow).sendResolutions === "boolean" ? [] : [{ key: "follow.sendResolutions", reason: "must be true or false" }]));
 
+// RMT-D20: a full DNS name in lowercase; its last label starts with a letter, so an IP address is no name.
+const DNS_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const DNS_NAME = new RegExp(`^(?=.{1,253}$)(?:${DNS_LABEL}\\.)+(?=[a-z])${DNS_LABEL}$`);
+// RMT-D20: before the @, the characters of an unquoted email address, except `*`: a login is one person's, never a
+// pattern. After it, one label (github) or more. No `u` flag: with `i`, it would let some non-ASCII letters match.
+const LOGIN_USER = "[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]+";
+const TAILSCALE_LOGIN = new RegExp(`^${LOGIN_USER}@${DNS_LABEL}(?:\\.${DNS_LABEL})*$`, "i");
+const isTailscaleLogin = (login) => typeof login === "string" && TAILSCALE_LOGIN.test(login);
+
+const checkUiRemote = (remote) =>
+  isPlainObject(remote)
+    ? [
+        ...(typeof remote.name === "string" && DNS_NAME.test(remote.name)
+          ? []
+          : [{ key: "ui.remote.name", reason: "must be the host's full tailnet name in lowercase, like <machine>.<tailnet>.ts.net (no https://, port or final dot)" }]),
+        ...(Array.isArray(remote.logins) && remote.logins.length > 0 && remote.logins.every(isTailscaleLogin)
+          ? []
+          : [{ key: "ui.remote.logins", reason: "must be a non-empty list of Tailscale logins, each like <user>@<provider>, in plain ASCII (no space, comma, quote, bracket or *)" }]),
+      ]
+    : [{ key: "ui.remote", reason: "must be an object (see config/README.md)" }];
+
+// RMT-R2: optional, in the host file only. Its errors name that file themselves: for a missing name or logins,
+// parseConfig would name the defaults.
+const checkUi = ({ defaults, merged, files }) => {
+  if (valueAt(defaults, "ui.remote") !== undefined) return [{ file: files.defaults, key: "ui.remote", reason: "set it in the host file only (remote access is one host's choice)" }];
+  if (merged.ui === undefined) return [];
+  return checkSection(merged, "ui", ({ remote }) => (remote === undefined ? [] : checkUiRemote(remote).map((error) => ({ file: files.host, ...error }))));
+};
+
 // IMG-R2: the pinned inputs of the base image.
 const checkImageInputs = (merged) => [
   ...checkSection(merged, "baseImage", (image) => [
@@ -260,7 +291,7 @@ const toProject = (vmDefaults) => ([name, { github, vm, testHost, backupUrl }]) 
  * Parses the two config files into checked values (pure).
  * @param {{defaults: object, host: object, hostName: string, files: {defaults: string, host: string}}} input
  *   the parsed JSON of both files, the host name and the files' paths (for error messages)
- * @returns {{ok: true, config: {hostName: string, root: string, node: {version: string, sha256: object}, projects: Array<{name, owner, repo, vm: {vcpus, memoryGiB, diskGiB}, testHost: boolean}>}}
+ * @returns {{ok: true, config: {hostName: string, root: string, node: {version: string, sha256: object}, projects: Array<{name, owner, repo, vm: {vcpus, memoryGiB, diskGiB}, testHost: boolean}>, ui?: {remote: {name: string, logins: string[]}}}}
  *   | {ok: false, errors: Array<{file: string, key: string, reason: string}>}}
  */
 export const parseConfig = ({ defaults, host, hostName, files }) => {
@@ -284,6 +315,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...checkImageInputs(merged),
     ...checkPrune(merged),
     ...checkFollow(merged),
+    ...checkUi({ defaults, merged, files }),
     ...checkProjects(merged.projects ?? {}),
     ...(split ? checkSplitProjectNames(merged.projects) : []),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
@@ -314,6 +346,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
         removedVms: { mode: merged.prune.removedVms.mode },
       },
       follow: withFollowDefaults(merged.follow),
+      // RMT-R2: only when set, so a host without remote access parses as before.
+      ...(merged.ui?.remote ? { ui: { remote: { name: merged.ui.remote.name, logins: merged.ui.remote.logins } } } : {}),
       projects: Object.entries(merged.projects ?? {}).map(toProject(sizes)),
     },
   };
