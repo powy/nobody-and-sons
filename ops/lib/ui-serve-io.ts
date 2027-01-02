@@ -1,14 +1,17 @@
 // RMT-R3: the edge of nbs ui serve: asks the host's tailscale command and runs what ops/lib/ui-serve-plan.ts decided.
 import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
+import { runLimited } from "./limited-run.ts";
 import type { TailscaleAnswers, Told } from "./ui-serve-plan.ts";
 
 const ASK_TIMEOUT_MS = 30_000;
+// The status lists every device of the tailnet.
+const ASK_MAX_BYTES = 16 * 1024 * 1024;
 
 /** What a tailscale command that only reads says; null when there is no such command on this host. */
 const ask = (...args: string[]): Told | null => {
-  const ran = spawnSync("tailscale", args, { encoding: "utf8", timeout: ASK_TIMEOUT_MS });
-  if (ran.error) return (ran.error as NodeJS.ErrnoException).code === "ENOENT" ? null : { ok: false, why: ran.error.message };
+  const ran = runLimited("tailscale", args, { timeoutMs: ASK_TIMEOUT_MS, maxBuffer: ASK_MAX_BYTES });
+  if (ran.error) return "code" in ran.error && ran.error.code === "ENOENT" ? null : { ok: false, why: ran.error.message };
   return ran.status === 0 ? { ok: true, text: ran.stdout } : { ok: false, why: ran.stderr.trim().split("\n")[0] || `it ended with ${ran.status}` };
 };
 

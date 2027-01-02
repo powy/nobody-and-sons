@@ -92,6 +92,21 @@ test("RMT-R3: a stop prints its reason, runs nothing and ends with 1, in a dry r
   assert.deepEqual(changes(), []);
 });
 
+test("RMT-R3: a tailnet of many devices is read whole, and a tailscale that can't be run isn't a missing one", async () => {
+  writeFileSync(file("status.json"), JSON.stringify({ BackendState: "Running", Self: { DNSName: `${NAME}.` }, Peer: { other: { HostName: "x".repeat(2 * 1024 * 1024) } } }));
+  const large = await serve({ dryRun: true });
+  assert.equal(large.status, 0, large.errors);
+  const notRunnable = join(scratch, "not-runnable");
+  mkdirSync(notRunnable);
+  writeFileSync(join(notRunnable, "tailscale"), "");
+  chmodSync(join(notRunnable, "tailscale"), 0o644);
+  process.env.PATH = notRunnable;
+  const unusable = await serve({ dryRun: true });
+  assert.equal(unusable.status, 1);
+  assert.match(unusable.errors, /tailscale status --json failed/);
+  assert.doesNotMatch(unusable.errors, /not installed/);
+});
+
 test("RMT-R3: a tailscale that refuses, or says yes and changes nothing, is an error", async () => {
   writeFileSync(file("refuses"), "");
   writeFileSync(file("prefs.json"), "unreadable");
@@ -99,11 +114,12 @@ test("RMT-R3: a tailscale that refuses, or says yes and changes nothing, is an e
   assert.equal(refused.status, 1);
   assert.ok(refused.errors.includes("sudo tailscale set --operator=$USER"), refused.errors);
   assert.deepEqual(changes(), [ON]);
-  // An operator it refuses has another reason, which tailscale says itself.
+  // The user is already the operator: the refusal has another cause, so the operator's line isn't printed.
   writeFileSync(file("prefs.json"), JSON.stringify({ OperatorUser: userInfo().username }));
   const operator = await serve();
   assert.equal(operator.status, 1);
   assert.ok(!operator.errors.includes("--operator"), operator.errors);
+  assert.ok(operator.errors.includes(`sudo tailscale ${ON}`), operator.errors);
   rmSync(file("refuses"));
   writeFileSync(file("ignores"), "");
   const ignored = await serve();

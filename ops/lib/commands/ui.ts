@@ -123,8 +123,9 @@ const runServe = async ({ config, commandLine, say, complain, dryRun }: CommandC
     complain(`nbs ui serve: ${plan.why}`);
     return 1;
   }
-  const served = `https://${remoteName}/ reaches the interface, for the devices paired with it (nbs ui pair).`;
-  const done = commandLine.off ? "Tailscale Serve brings nothing to the interface on port 443." : served;
+  const done = commandLine.off
+    ? "Tailscale Serve brings nothing to the interface on port 443 of this machine's current name."
+    : `https://${remoteName}/ reaches the interface, for the devices paired with it (nbs ui pair).`;
   if (plan.kind === "nothing") {
     say(`Nothing to do. ${done}`);
     return 0;
@@ -133,7 +134,9 @@ const runServe = async ({ config, commandLine, say, complain, dryRun }: CommandC
     say(`${dryRun ? "Would run" : "Running"}: tailscale ${args.join(" ")}`);
     const failure = dryRun ? null : runTailscale(args);
     if (failure) {
-      complain(`nbs ui serve: tailscale failed: ${failure}${plan.operatorKnown ? "" : `. If it was refused, run this once, then this command again: ${OPERATOR_LINE}`}`);
+      // While Serve also holds a folder or a Unix socket, on any port, Tailscale takes a change from root alone.
+      const next = plan.operatorKnown ? `If it asks for root, run this yourself, then this command again: sudo tailscale ${args.join(" ")}` : `If it was refused, run this once, then this command again: ${OPERATOR_LINE}`;
+      complain(`nbs ui serve: tailscale failed: ${failure}. ${next}`);
       return 1;
     }
   }

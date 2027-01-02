@@ -49,13 +49,13 @@ test("RMT-R3: a machine whose tailnet name isn't ui.remote.name stops, both name
 
 test("RMT-R3: Funnel on for the name stops it, with the line that turns it off", () => {
   const funnel = (serve: object, port: number) => ({ ...serve, AllowFunnel: { [`${NAME}:${port}`]: true } });
-  assertStops(setUp(answers({ serve: funnel(served, 443) })), /Funnel/, /sudo tailscale funnel --https=443 off/);
+  assertStops(setUp(answers({ serve: funnel(served, 443) })), /Funnel/, /removes/, /sudo tailscale funnel --https=443 off$/);
   // On another port of the same name too.
-  assertStops(setUp(answers({ serve: funnel(web({ "/": { Proxy: "http://127.0.0.1:3000" } }, { port: 8443 }), 8443) })), /sudo tailscale funnel --https=8443 off/);
-  assertStops(setUp(answers({ serve: funnel({ TCP: { 10000: { TCPForward: "127.0.0.1:22" } } }, 10000) })), /sudo tailscale funnel --tcp=10000 off/);
-  assertStops(setUp(answers({ serve: funnel({ TCP: { 443: { TCPForward: "127.0.0.1:22", TerminateTLS: NAME } } }, 443) })), /sudo tailscale funnel --tls-terminated-tcp=443 off/);
-  // Left on with nothing behind it: "funnel … off" fails there, only a reset clears it.
-  assertStops(setUp(answers({ serve: funnel({}, 443) })), /sudo tailscale funnel reset/, /every/);
+  assertStops(setUp(answers({ serve: funnel(web({ "/": { Proxy: "http://127.0.0.1:3000" } }, { port: 8443 }), 8443) })), /sudo tailscale funnel --https=8443 off$/);
+  assertStops(setUp(answers({ serve: funnel({ TCP: { 10000: { TCPForward: "127.0.0.1:22" } } }, 10000) })), /removes/, /sudo tailscale funnel --tcp=10000 off$/);
+  assertStops(setUp(answers({ serve: funnel({ TCP: { 443: { TCPForward: "127.0.0.1:22", TerminateTLS: NAME } } }, 443) })), /sudo tailscale funnel --tls-terminated-tcp=443 off$/);
+  // Left on with nothing behind it: "funnel … off" fails there; the line printed is a reset, which says what it removes.
+  assertStops(setUp(answers({ serve: funnel({}, 443) })), /sudo tailscale funnel reset$/, /every/);
   assertStops(setUp(answers({ serve: { Foreground: { session: funnel(served, 443) } } })), /Funnel/, /terminal/);
   // Off, or another name's.
   assert.equal(setUp(answers({ serve: { ...served, AllowFunnel: { [`${NAME}:443`]: false, "old.tail1234.ts.net:443": true } } })).kind, "nothing");
@@ -84,6 +84,8 @@ test("RMT-R3: a user who isn't Tailscale's operator gets the one line to run", (
     assertStops(setUp(answers({ operator })), /sudo tailscale set --operator=\$USER/);
     assertStops(takeOff(answers({ operator, serve: served })), /sudo tailscale set --operator=\$USER/);
   }
+  // The line would take the right from another account: it is named.
+  assertStops(setUp(answers({ operator: "someone" })), /someone/);
   // No operator was ever set: the key itself is absent.
   const unset = { ...answers({ serve: served }), prefs: ok({}) };
   assertStops(setUp({ ...unset, serve: ok({}) }), /sudo tailscale set --operator=\$USER/);
@@ -93,7 +95,7 @@ test("RMT-R3: a user who isn't Tailscale's operator gets the one line to run", (
 });
 
 test("RMT-R3: an answer of Tailscale that can't be read stops it: Funnel could be on", () => {
-  for (const text of ["", "No serve config", "[]", '{"TCP":{"443":3}}', '{"AllowFunnel":["x"]}', '{"Web":{"a:443":3}}', '{"Foreground":{"session":{"AllowFunnel":1}}}']) {
+  for (const text of ["", "No serve config", "[]", '{"TCP":{"443":3}}', '{"TCP":{"443":{"TCPForward":3}}}', '{"Web":{"a:443":{"Handlers":{"/":{"Proxy":3}}}}}', '{"AllowFunnel":["x"]}', '{"Web":{"a:443":3}}', '{"Foreground":{"session":{"AllowFunnel":1}}}']) {
     assertStops(setUp({ ...answers(), serve: { ok: true, text } }), /tailscale serve status --json/);
   }
   assertStops(setUp({ ...answers(), serve: failed("access denied") }), /access denied/);
