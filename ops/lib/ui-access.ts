@@ -1,5 +1,5 @@
 // RMT-R4, RMT-R11, RMT-R12: who a request comes from and what it may get: the local address, whose own rules then apply
-// (UI-R2, UI-R11), or the name of ui.remote, where a paired device reads the pages. Pure but for the list of static
+// (UI-R2, UI-R11), or the name of ui.remote, where a paired device reads the pages, and acts if paired to (RMT-R7). Pure but for the list of static
 // files, read once (RMT-D18); ops/lib/ui-server.mjs applies what these functions return.
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
@@ -15,7 +15,8 @@ export type LoginLocks = ReadonlyMap<string, { unknownAt: number[]; lockedUntil:
 
 /**
  * What a request gets. "local": the local address's own rules; "misdirected": 421; "refuse": the bare 403, counted
- * against the login (countUnknownDevice) when it says whose unknown device it was; "already-paired": the way home.
+ * against the login (countUnknownDevice) when it says whose unknown device it was; "already-paired": the way home;
+ * "action": what its form asks, once the form's token is checked (isDeviceForm).
  */
 export type Access =
   | { kind: "local" }
@@ -25,7 +26,8 @@ export type Access =
   | { kind: "pair" }
   | { kind: "static"; file: StaticFile }
   | { kind: "already-paired"; device: Device }
-  | { kind: "page"; device: Device };
+  | { kind: "page"; device: Device }
+  | { kind: "action"; device: Device };
 
 export type RequestFacts = {
   remote: Remote | undefined;
@@ -77,15 +79,16 @@ export const classifyRequest = ({ remote, port, headers, method, path, peer, dev
   const secret = cookieValue(headers.cookie, DEVICE_COOKIE);
   const device = devices && secret !== undefined ? pairedDevice(devices, login, secret) : undefined;
   if (!device && isLocked(locks, login, now)) return REFUSED;
+  // RMT-D5: both headers are required: another machine of the tailnet is the same site, never the same origin.
+  const fromOwnPage = headers["sec-fetch-site"] === "same-origin" && headers.origin === `https://${remote.name}`;
   if (path === "/pair") {
     if (method === "GET") return device ? { kind: "already-paired", device } : { kind: "pair-page" };
-    // RMT-D5: both headers are required: another machine of the tailnet is the same site, never the same origin.
-    const fromPairPage = headers["sec-fetch-site"] === "same-origin" && headers.origin === `https://${remote.name}`;
-    return method === "POST" && fromPairPage ? { kind: "pair" } : REFUSED;
+    return method === "POST" && fromOwnPage ? { kind: "pair" } : REFUSED;
   }
   const file = method === "GET" && path !== null ? staticFileAt(path) : null;
   if (file) return { kind: "static", file };
-  if (device) return method === "GET" && path !== null && isPagePath(path) ? { kind: "page", device } : REFUSED;
+  if (device && method === "GET" && path !== null && isPagePath(path)) return { kind: "page", device };
+  if (device) return method === "POST" && path === "/run" && fromOwnPage && device.rights === "actions" ? { kind: "action", device } : REFUSED;
   // RMT-D22: while the store can't be read, nothing says that a device is unknown.
   return devices && secret !== undefined ? { kind: "refuse", unknownDeviceOf: login } : REFUSED;
 };
