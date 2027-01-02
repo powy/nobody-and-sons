@@ -82,6 +82,7 @@ const LOOP_SCRIPTS = [
   "lib/settings.mjs",
   "lib/small-conflict.mjs",
   "lib/stack-check.mjs",
+  "lib/stack-read.mjs",
   "lib/stack-walk.mjs",
   "lib/stack.mjs",
   "lib/status.mjs",

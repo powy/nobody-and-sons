@@ -16,7 +16,7 @@ import { CHECK_PASSES, checkPassPath, commandHash, isCheckPassName, PASS_LIFETIM
 import { buildersAllowed, BUILDERS_PROOF, buildersText, parseProofs, parseRequest, PROOF_NUMBERS, PROOF_REQUEST, proofRecord, proofText, provenSince, withdrawnProof, withProof } from "./lib/builders-proof.mjs";
 import { contendedFailure, isRunName, notedRun, readRuns } from "./lib/check-runs.mjs";
 import { cleanCopy, composeProjectOf, copyEnvironment, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
-import { readTasks, writeWhole } from "./lib/files.mjs";
+import { readIfPresent, readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { bootId, groupAlive, identityOf, readStat, signalGroup, sleep } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
@@ -37,8 +37,9 @@ import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
-import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { baseMergeSubject, conflictText, followBase, followDue, followed, followOrder, isPushRefused, listed, mergedBase, mergeTreeVerdict, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { coveredBy, stackPlan, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
+import { correctionsFolder, fetchedTips, followDueIn, pendingCorrections, readChecksRecord, readStacks, readSuiteRecord, readSuiteView } from "./lib/stack-read.mjs";
+import { baseMergeSubject, conflictText, followBase, followed, followOrder, isPushRefused, listed, mergedBase, mergeTreeVerdict, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { mustLeaveBranch, unmergedCount, unmergedHold } from "./lib/delivered.mjs";
 import { tasksBelow } from "./lib/stack-walk.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
@@ -221,7 +222,6 @@ const chooseProject = (named, home) => {
   return projects[0].name;
 };
 
-const readIfPresent = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, ".$1Z");
 
 const mustGit = (cwd, ...args) => {
@@ -761,14 +761,6 @@ const recordUnmergedHold = (paths, settings, dryRun) => {
 };
 
 // ---- FLW-S4: corrections ----
-
-const correctionsFolder = (paths) => join(paths.folder, "corrections");
-
-/** FLW-D19: the pending corrections' names: the files of corrections/ itself (done/ and refused/ are folders). */
-const pendingCorrections = (paths) => {
-  const folder = correctionsFolder(paths);
-  return existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith(".")).map((entry) => entry.name) : [];
-};
 
 /** The names already in corrections/<sub>/. */
 const correctionsIn = (paths, sub) => {
@@ -1631,12 +1623,6 @@ const mailboxTips = (checkout, dryRun, flags = []) => {
   return git(checkout, "fetch", "-q", ...flags, "origin").status === 0 ? fetchedTips(checkout) : null;
 };
 
-/** The mailbox's branches and their tips, as last fetched. */
-const fetchedTips = (checkout) => {
-  const refs = git(checkout, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/");
-  return new Map(refs.out.split("\n").filter(Boolean).map((line) => line.split(" ")).filter(([name]) => name !== "HEAD"));
-};
-
 /** The checkout, always first, and its worktrees: { folder, ref }, `ref` undefined on a detached HEAD. */
 const worktreesOf = (checkout) =>
   git(checkout, "worktree", "list", "--porcelain")
@@ -1767,35 +1753,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   return unpushed.refused ? { reason: unpushed.reason } : { later: unpushed.reason };
 };
 
-/** The checks record of a branch as the director's folder holds it; undefined when missing or unreadable. */
-const readChecksRecord = (paths, branch) => {
-  try {
-    return JSON.parse(readIfPresent(join(paths.folder, checksRecordPath(branch))) ?? "null") ?? undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 // ---- CHK-D8: one full check per refreshed stack, on its top ----
-
-/**
- * CHK-D8: the done, unmerged tasks as their stacks' checks need them: { tasks, tips, stacks (stacksOf's), recordOf(id),
- * verdictOf(id) }, their records read now.
- */
-const readStacks = (paths, tips, merged) => {
-  const tasks = readTasks(paths.tasks);
-  const order = followOrder(tasks, merged);
-  const records = new Map(order.map((id) => [id, readChecksRecord(paths, tasks[id].branch)]));
-  const bases = new Map(order.map((id) => [id, followBase(tasks[id], tasks, merged)]));
-  const recordOf = (id) => records.get(id);
-  return {
-    tasks,
-    tips,
-    stacks: stacksOf({ order, tasks, bases, tips, contains: (lower, upper) => contains(paths.checkout, lower, upper) }),
-    recordOf,
-    verdictOf: (id) => fullVerdict(recordOf(id), tips.get(tasks[id].branch)),
-  };
-};
 
 /** CHK-R6: a pushed tip's full check written on the branch: its review copy, then its record; whether it was. */
 const recordFullCheck = (paths, task, tip, fields) => {
@@ -1933,15 +1891,6 @@ const saveQueue = (paths, entries, { when, failed } = {}) => {
   recordStatusField(paths, "suite", suiteStatus({ when: when ?? known?.when, entries, failed: failed ?? known?.failed ?? [] }));
 };
 
-/** The record of a branch's big tests; undefined when there is none or it can't be read. */
-const readSuiteRecord = (paths, branch) => {
-  try {
-    return JSON.parse(readIfPresent(join(paths.folder, suiteRecordPath(branch))) ?? "null") ?? undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 /** A branch's record of its big tests written whole; whether it was. */
 const writeSuiteRecord = (paths, branch, record) =>
   tryWrite(`${branch}: the record of its big tests`, () => {
@@ -2026,7 +1975,6 @@ const makeSuitesFolder = (paths, { suiteCommand }) => {
  * correction may be written). Returns the queue's entries.
  */
 const queueSuites = (paths, settings, dryRun) => {
-  const { checkout } = paths;
   const before = readQueue(paths);
   if (settings.suiteCommand === null && before.length === 0) {
     if (!dryRun && existsSync(join(paths.folder, SUITE_QUEUE))) {
@@ -2035,30 +1983,16 @@ const queueSuites = (paths, settings, dryRun) => {
     }
     return [];
   }
-  const merged = mergedTasks(checkout, readTasks(paths.tasks), { fetch: false });
-  const { tasks, tips, stacks, verdictOf: fullVerdictOf } = readStacks(paths, fetchedTips(checkout), merged);
-  const delivered = [...new Set(stacks.flat())];
-  const readRecords = () => new Map(delivered.map((id) => [id, readSuiteRecord(paths, tasks[id].branch)]));
-  const records = readRecords();
-  const suiteVerdictOf = (id) => suiteVerdict(records.get(id), tips.get(tasks[id].branch));
-  const followsSoon = (id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh";
-  const pending = new Set(pendingCorrections(paths).map((name) => parseCorrectionName(name)?.id));
-  const correctionPending = (id) => pending.has(id);
-  const hasOpenBase = (id) => followBase(tasks[id], tasks, merged) !== "main";
-  const failsBelow = (id) => {
-    const base = followBase(tasks[id], tasks, merged);
-    const baseTip = tips.get(base);
-    return base !== "main" && suiteVerdict(readSuiteRecord(paths, base), baseTip) === "failed" && contains(checkout, baseTip, tips.get(tasks[id].branch));
-  };
-  const view = { stacks, tasks, tips, when: settings.suiteWhen, suiteVerdictOf, fullVerdictOf, followsSoon, correctionPending, hasOpenBase, failsBelow };
+  const view = readSuiteView(paths, settings);
+  const { tasks, records, suiteVerdictOf } = view;
   const wanted = settings.suiteCommand === null ? [] : wantedSuites(view);
   const entries = queueAfter(before, wanted, new Date());
   const acted = actOnFaults(paths, settings, view, records, dryRun);
-  const recordsNow = acted === null ? records : readRecords();
-  const failed = delivered
+  const recordNow = (id) => (acted === null ? records.get(id) : readSuiteRecord(paths, tasks[id].branch));
+  const failed = [...records.keys()]
     .filter((id) => suiteVerdictOf(id) === "failed")
     .map((id) => {
-      const { sha: tip, at, log, state } = recordsNow.get(id);
+      const { sha: tip, at, log, state } = recordNow(id);
       return { branch: tasks[id].branch, tip, at, log, ...(state === "failed" ? {} : { state }) };
     });
   if (!dryRun) tryWrite(SUITE_QUEUE, () => saveQueue(paths, entries, { when: settings.suiteWhen, failed }));
@@ -3015,9 +2949,6 @@ const deleteBranch = (checkout, branch) => {
   const deleted = git(checkout, "branch", "-q", "-D", branch);
   return deleted.status === 0 ? null : `it can't be deleted: ${deleted.err}`;
 };
-
-/** followDue on this checkout's commits; `tips` is updated after each push, so a branch sees its base's new tip. */
-const followDueIn = (checkout, tips, task, base) => followDue(task, base, { tips, contains: (lower, upper) => contains(checkout, lower, upper) });
 
 /**
  * FLW-R4: a branch already following whose mailbox tip (`tip`) is another than the one recorded, with only the loop's merges
