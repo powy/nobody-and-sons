@@ -564,7 +564,8 @@ const pairRequest = async (server, caller, path, request, response) => {
     ? { ok: false, why: "the form is too long, or was cut off" }
     : await changeState(server, () => pairDevice(server.uiFolder, { code, login }, () => new Date(), record));
   if (paired.ok) return send(response, 303, "", { Location: "/", "Set-Cookie": deviceCookie(paired.secret) });
-  server.complain(`nbs ui: a device was not paired: ${paired.why}`);
+  // By reason: each wrong try is said, a caller that asks again and again is not.
+  complainOnceAMinute(server, `pair: ${paired.why}`, `nbs ui: a device was not paired: ${paired.why}`);
   return refuseRemote(server, caller, path, request, response);
 };
 
