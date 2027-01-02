@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-25
-- **Related:** [ADR-0011](0011-user-commands-and-review-interface.md) (settles its "later" for remote access), [ADR-0024](0024-interface-may-use-npm-packages.md) (proposed; packages in the interface: none is needed here), spec [UI](../specs/UI-review-interface.md) (UI-R2, R6, R11, R12, UI-D7), spec [RMT](../specs/RMT-remote-interface.md) (RMT-D1 to D6)
+- **Related:** [ADR-0011](0011-user-commands-and-review-interface.md) (settles its "later" for remote access), [ADR-0024](0024-interface-may-use-npm-packages.md) (packages in the interface: none is needed here), spec [UI](../specs/UI-review-interface.md) (UI-R2, R6, R11, R12, UI-D7), spec [RMT](../specs/RMT-remote-interface.md) (RMT-D1 to D6)
 
 ## Context
 The interface answers only a browser on the host: it listens on a loopback address of its own, checks the `Host` header, and asks for a launch secret printed in the terminal. The user wants to read the factory's state and act on it from a phone, away from the host.
