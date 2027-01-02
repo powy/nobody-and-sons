@@ -67,11 +67,12 @@ const mergeBranch = (git: Git, commits: Commits, before: Merged, branch: string,
  * SND-R13: a stack merged once, by its top; when that fails, from its bottom, up to the first branch that can't be
  * merged: those above it have no line of their own, their base isn't ready. In the stack of a ready branch, what was
  * merged above the last ready one is dropped then: a base already sent waits for the others' turn (SND-Q10).
+ * A stack that holds a branch known not to merge: nothing of a ready one, else what is under that branch.
  */
 const mergeStack = (git: Git, commits: Commits, ready: Set<string>, before: Merged, stack: string[]): Merged => {
   const failed = stack.findIndex((branch) => before.unmergeable.has(branch));
-  // What is under it is still merged, in the others' turn: a base already sent may be in no other stack.
   if (failed !== -1 && ready.has(stack.at(-1) ?? "")) return before;
+  // In the others' turn, what is under the one that failed is still merged: a base already sent may be in no other stack.
   const pending = (failed === -1 ? stack : stack.slice(0, failed)).filter((branch) => !before.merged.includes(branch));
   const top = pending.at(-1);
   if (top === undefined) return before;
